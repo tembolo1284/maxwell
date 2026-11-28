@@ -12,6 +12,8 @@
 use std::env;
 use std::io;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use maxwell_core::{FeedId, MonotonicTimestamp, SessionId, StreamId};
 
@@ -19,6 +21,8 @@ use maxwell_server::config::ServerConfig;
 use maxwell_server::error::{ServerError, ServerResult};
 use maxwell_server::runtime::{RUN_USAGE, RunOptions};
 use maxwell_server::server::Server;
+
+use signal_hook::consts::{SIGINT, SIGTERM};
 
 // ============================================================
 // Commands
@@ -166,10 +170,30 @@ fn export_metrics() -> ServerResult<()> {
     Ok(())
 }
 
+/// Returns a flag that SIGINT and SIGTERM raise.
+///
+/// The first signal asks the runtime to stop, so the server
+/// shuts down in order and the summary is printed. A second
+/// signal ends the process at once, in case shutdown hangs.
+fn stop_flag() -> ServerResult<Arc<AtomicBool>> {
+    let flag = Arc::new(AtomicBool::new(false));
+
+    for signal in [SIGINT, SIGTERM] {
+        // Registered first, so it acts only when the flag has
+        // already been raised by an earlier signal.
+        signal_hook::flag::register_conditional_shutdown(signal, 1, Arc::clone(&flag))?;
+        signal_hook::flag::register(signal, Arc::clone(&flag))?;
+    }
+
+    Ok(flag)
+}
+
 /// Consumes a UDP feed until a stop condition holds.
 fn run_feed() -> ServerResult<()> {
     let options = RunOptions::parse(env::args().skip(2))?;
     let mut runtime = options.bind()?;
+
+    runtime.stop_on(stop_flag()?);
 
     println!(
         "Maxwell server listening on {} for {} feed {}",

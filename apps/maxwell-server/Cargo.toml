@@ -26,6 +26,11 @@ maxwell-gateway = { path = "../../crates/maxwell-gateway" }
 maxwell-metrics = { path = "../../crates/maxwell-metrics" }
 maxwell-planck = { path = "../../crates/maxwell-planck" }
 
+# Raises a flag on SIGINT and SIGTERM so the run command can
+# shut down in order. Default features are off: only the flag
+# helpers are used.
+signal-hook = { version = "0.3", default-features = false }
+
 [dev-dependencies]
 maxwell-client = { path = "../../crates/maxwell-client" }
 

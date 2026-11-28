@@ -34,6 +34,8 @@
 
 use std::io::{self, Write};
 use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use maxwell_core::{
@@ -346,6 +348,9 @@ pub struct RuntimeConfig {
     pub exit_on_final: bool,
 
     /// Stop after this long without any datagram.
+    ///
+    /// The clock starts at the first datagram. A server that
+    /// starts before its producer waits for it indefinitely.
     pub idle_timeout: Option<Duration>,
 
     /// Interval between status lines written by [`Runtime::run`].
@@ -475,8 +480,12 @@ pub enum StopReason {
     /// The producer's final watermark was fully applied.
     FeedComplete,
 
-    /// No datagram arrived within the idle timeout.
+    /// The feed went quiet for the idle timeout after at
+    /// least one datagram had arrived.
     Idle,
+
+    /// The stop flag was raised, normally by a signal.
+    Requested,
 }
 
 impl StopReason {
@@ -485,6 +494,7 @@ impl StopReason {
         match self {
             Self::FeedComplete => "feed complete",
             Self::Idle => "idle timeout",
+            Self::Requested => "stop requested",
         }
     }
 }
@@ -514,10 +524,11 @@ pub struct Runtime {
     planck: Option<PlanckAdapter>,
     planck_events: Vec<EventEnvelope>,
     started: Instant,
-    last_datagram: Instant,
+    last_datagram: Option<Instant>,
     producer: Option<SocketAddr>,
     final_watermark: Option<Option<SequenceNumber>>,
     deferred_request: Option<RequestId>,
+    stop: Option<Arc<AtomicBool>>,
     stats: RuntimeStats,
 }
 
@@ -586,12 +597,24 @@ impl Runtime {
             planck,
             planck_events,
             started,
-            last_datagram: started,
+            last_datagram: None,
             producer: config.producer,
             final_watermark: None,
             deferred_request: None,
+            stop: None,
             stats: RuntimeStats::default(),
         })
+    }
+
+    /// Makes the runtime stop once `flag` becomes true.
+    ///
+    /// The flag is the one piece of state shared with another
+    /// context. A signal handler cannot reach the runtime any
+    /// other way, and it only ever stores `true`. The runtime
+    /// reads the flag once per step, so a raised flag takes
+    /// effect within one poll interval.
+    pub fn stop_on(&mut self, flag: Arc<AtomicBool>) {
+        self.stop = Some(flag);
     }
 
     // --------------------------------------------------------
@@ -863,7 +886,7 @@ impl Runtime {
             };
 
             self.stats.datagrams += 1;
-            self.last_datagram = Instant::now();
+            self.last_datagram = Some(Instant::now());
 
             if !self.accept_source(datagram.source) {
                 continue;
@@ -970,12 +993,24 @@ impl Runtime {
     }
 
     fn stop_reason(&self) -> Option<StopReason> {
+        if self
+            .stop
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        {
+            return Some(StopReason::Requested);
+        }
+
         if self.config.exit_on_final && self.feed_complete() {
             return Some(StopReason::FeedComplete);
         }
 
+        // The idle clock runs only once the feed has started,
+        // so the server may be started before its producer.
+        let last_datagram = self.last_datagram?;
+
         match self.config.idle_timeout {
-            Some(timeout) if self.last_datagram.elapsed() >= timeout => Some(StopReason::Idle),
+            Some(timeout) if last_datagram.elapsed() >= timeout => Some(StopReason::Idle),
             _ => None,
         }
     }
@@ -1331,7 +1366,8 @@ Feed:
 Stopping:
   --exit-on-final                 Stop once the producer's final watermark is
                                   applied. Native feed only.
-  --idle-timeout-ms <N>           Stop after N milliseconds without a datagram
+  --idle-timeout-ms <N>           Stop after N milliseconds without a datagram,
+                                  counted from the first datagram received
   --status-interval-ms <N>        Write a status line every N milliseconds
 
 Market, native feed (must match the producer):
@@ -1723,9 +1759,8 @@ mod tests {
         assert!(config.validate().is_err());
     }
 
-    #[test]
-    fn idle_runtime_stops_and_shuts_down() {
-        let options = parse(&[
+    fn idle_options() -> RunOptions {
+        parse(&[
             "--listen",
             "127.0.0.1:0",
             "--idle-timeout-ms",
@@ -1735,16 +1770,70 @@ mod tests {
             "--max-orders",
             "8",
         ])
-        .unwrap();
+        .unwrap()
+    }
 
-        let mut runtime = options.bind().unwrap();
+    #[test]
+    fn idle_clock_waits_for_the_first_datagram() {
+        let mut runtime = idle_options().bind().unwrap();
 
         assert_ne!(runtime.local_addr().unwrap().port(), 0);
+
+        // Far longer than the idle timeout, with no producer.
+        let deadline = Instant::now() + Duration::from_millis(150);
+
+        while Instant::now() < deadline {
+            assert_eq!(runtime.step().unwrap(), None);
+        }
+
+        assert_eq!(runtime.stats(), RuntimeStats::default());
+        assert_eq!(runtime.server().state(), ServerState::Running);
+    }
+
+    #[test]
+    fn raised_flag_stops_and_shuts_down() {
+        let mut runtime = idle_options().bind().unwrap();
+        let flag = Arc::new(AtomicBool::new(false));
+
+        runtime.stop_on(Arc::clone(&flag));
+
+        // Nothing stops the runtime until the flag is raised.
+        for _ in 0..3 {
+            assert_eq!(runtime.step().unwrap(), None);
+        }
+
+        let raiser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            flag.store(true, Ordering::Relaxed);
+        });
+
+        let summary = runtime.run(&mut io::sink()).unwrap();
+
+        raiser.join().unwrap();
+
+        assert_eq!(summary.reason, StopReason::Requested);
+        assert_eq!(summary.reason.as_str(), "stop requested");
+        assert_eq!(summary.stats, RuntimeStats::default());
+        assert_eq!(runtime.server().state(), ServerState::Stopped);
+    }
+
+    #[test]
+    fn quiet_feed_stops_and_shuts_down() {
+        let mut runtime = idle_options().bind().unwrap();
+
+        // Any datagram starts the idle clock, usable or not.
+        let sender = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+
+        sender
+            .send_to(b"not a feed datagram", runtime.local_addr().unwrap())
+            .unwrap();
 
         let summary = runtime.run(&mut io::sink()).unwrap();
 
         assert_eq!(summary.reason, StopReason::Idle);
-        assert_eq!(summary.stats, RuntimeStats::default());
+        assert_eq!(summary.stats.datagrams, 1);
+        assert_eq!(summary.stats.rejected, 1);
+        assert_eq!(summary.stats.events, 0);
         assert!(summary.synchronized);
         assert_eq!(summary.next_expected, SequenceNumber::ONE);
         assert_eq!(runtime.server().state(), ServerState::Stopped);
