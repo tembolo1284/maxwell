@@ -48,6 +48,14 @@ name = "maxwell-metrics"
 version = "0.1.0"
 
 [[package]]
+name = "maxwell-planck"
+version = "0.1.0"
+dependencies = [
+ "maxwell-core",
+ "planck-wire",
+]
+
+[[package]]
 name = "maxwell-protocol"
 version = "0.1.0"
 dependencies = [
@@ -97,6 +105,7 @@ dependencies = [
  "maxwell-core",
  "maxwell-gateway",
  "maxwell-metrics",
+ "maxwell-planck",
  "maxwell-protocol",
  "maxwell-publisher",
  "maxwell-recovery",
@@ -122,6 +131,11 @@ version = "0.1.0"
 dependencies = [
  "socket2",
 ]
+
+[[package]]
+name = "planck-wire"
+version = "0.3.0"
+source = "git+https://github.com/tembolo1284/planck#f29fd5df5744d27f2debd0158df0233fb0e2e5c2"
 
 [[package]]
 name = "socket2"
