@@ -27,6 +27,7 @@ maxwell-metrics = { path = "../../crates/maxwell-metrics" }
 
 [dev-dependencies]
 maxwell-client = { path = "../../crates/maxwell-client" }
+maxwell-planck = { path = "../../crates/maxwell-planck" }
 
 [lints]
 workspace = true

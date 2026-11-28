@@ -1,0 +1,18 @@
+[package]
+name = "maxwell-planck"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Translates the Planck market data feed into canonical Maxwell events"
+
+[dependencies]
+maxwell-core = { path = "../maxwell-core" }
+
+# The Planck wire protocol. The crate lives in the Planck
+# repository, beside the C++ headers it mirrors, and has no
+# dependencies of its own. Cargo.lock pins the commit. Move
+# to a newer one with: cargo update -p planck-wire
+planck-wire = { git = "https://github.com/tembolo1284/planck" }
+
+[lints]
+workspace = true

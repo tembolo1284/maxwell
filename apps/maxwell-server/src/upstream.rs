@@ -1,13 +1,11 @@
-//! Upstream market data decoding and feed validation.
+//! The adapter in this module supports the native Maxwell
+//! binary protocol, where one payload is one event.
 //!
-//! This module defines the boundary between external wire
-//! representations and canonical Maxwell market events.
-//!
-//! The initial adapter supports the native Maxwell binary
-//! protocol. Planck interoperability will be implemented
-//! separately after its wire contract has been verified.
-//!
-//! Transport framing must be removed before decoding.
+//! Planck does not fit that shape. A Planck datagram carries
+//! several messages under one header, and only the header
+//! holds a sequence number. Planck datagrams are translated
+//! by the maxwell-planck crate and enter the server through
+//! `Server::ingest_event`, one translated event at a time.
 
 use maxwell_core::{EventEnvelope, FeedId};
 use maxwell_protocol::Decoder;
