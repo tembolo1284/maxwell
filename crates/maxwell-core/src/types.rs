@@ -70,27 +70,32 @@ macro_rules! define_id {
 
 define_id!(
     /// Identifies a financial instrument.
-    InstrumentId, u32
+    InstrumentId,
+    u32
 );
 
 define_id!(
     /// Identifies an order within its exchange-defined namespace.
-    OrderId, u64
+    OrderId,
+    u64
 );
 
 define_id!(
     /// Identifies an executed trade.
-    TradeId, u64
+    TradeId,
+    u64
 );
 
 define_id!(
     /// Identifies a trading participant.
-    ParticipantId, u32
+    ParticipantId,
+    u32
 );
 
 define_id!(
     /// Identifies a logical market data stream.
-    StreamId, u32
+    StreamId,
+    u32
 );
 
 // ============================================================
