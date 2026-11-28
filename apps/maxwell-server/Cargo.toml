@@ -24,10 +24,10 @@ maxwell-recovery = { path = "../../crates/maxwell-recovery" }
 maxwell-publisher = { path = "../../crates/maxwell-publisher" }
 maxwell-gateway = { path = "../../crates/maxwell-gateway" }
 maxwell-metrics = { path = "../../crates/maxwell-metrics" }
+maxwell-planck = { path = "../../crates/maxwell-planck" }
 
 [dev-dependencies]
 maxwell-client = { path = "../../crates/maxwell-client" }
-maxwell-planck = { path = "../../crates/maxwell-planck" }
 
 [lints]
 workspace = true

@@ -14,7 +14,8 @@ state reconstruction, recovery, publication, and operational
 orchestration into independently testable workspace packages.
 
 The initial implementation consists of ten foundational
-library crates and four applications.
+library crates, one interoperability adapter and four
+applications.
 
 ## 2. System Context
 
@@ -180,6 +181,7 @@ dependencies.
 | Gateway | Session coordination | Downstream session state |
 | Client | Market consumption | Local synchronized market state |
 | Metrics | Instrumentation | Counters, gauges, and histograms |
+| Planck adapter | Planck feed translation | None |
 | Server | Application orchestration | Integrated processing lifecycle |
 | Simulator | Synthetic market generation | Authoritative synthetic market |
 | Replay | Historical persistence | Journal and playback state |
@@ -234,6 +236,13 @@ Datagram transports may lose, duplicate, or reorder messages.
 The current integrated server supports in-process event
 ingestion. Production socket orchestration is a separate
 development workstream.
+
+A Planck datagram is a fourth case. It carries several
+messages under one header, and the header holds the only
+sequence number. The Planck adapter turns a whole datagram
+into canonical events, or into none, before any of them is
+ingested. See [Protocol Specification](protocol.md),
+section 24.
 
 ### 6.2 Validation
 

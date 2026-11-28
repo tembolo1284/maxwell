@@ -56,8 +56,8 @@ See [Architecture](docs/architecture.md) for the complete system design.
 
 ## Workspace
 
-The workspace contains ten foundational library crates and four
-applications.
+The workspace contains ten foundational library crates, one
+interoperability adapter and four applications.
 
 | Application | Responsibility |
 |-------------|----------------|

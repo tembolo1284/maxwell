@@ -16,14 +16,33 @@
 //!   and are admitted through ordinary sequencing.
 //! - Snapshots are not available over this transport. A gap
 //!   that retransmission cannot heal stops the runtime.
+//!
+//! # Planck feed
+//!
+//! With [`FeedFormat::Planck`] the socket carries the Planck
+//! venue's market data feed instead.
+//!
+//! - One datagram carries a packet header and any number of
+//!   messages. The `maxwell-planck` crate translates it, and
+//!   the events enter the server one at a time.
+//! - A datagram with no messages is a heartbeat that names the
+//!   next sequence, which gives the upstream watermark.
+//! - Retransmission requests go to the venue's retransmit
+//!   address, which differs from the feed's source address.
+//! - The feed has no final marker, no session identifier, and
+//!   no snapshots.
 
 use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use maxwell_core::{
-    FeedId, Instrument, InstrumentConfig, InstrumentId, MonotonicTimestamp, Price, Quantity,
-    SequenceNumber, SessionId, StreamId,
+    EventEnvelope, FeedId, Instrument, InstrumentConfig, InstrumentId, MonotonicTimestamp, Price,
+    Quantity, SequenceNumber, SessionId, StreamId,
+};
+use maxwell_planck::{
+    MAX_EVENTS_PER_DATAGRAM, MAX_RETRANSMIT_COUNT, PlanckAdapter,
+    RetransmitRequest as PlanckRetransmitRequest,
 };
 use maxwell_protocol::{CONTROL_SIZE, Complete, ControlMessage, Heartbeat, RetransmitRequest};
 use maxwell_recovery::{RecoveryRequest, RequestId};
@@ -171,6 +190,129 @@ impl MarketSpec {
 }
 
 // ============================================================
+// Planck market specification
+// ============================================================
+
+/// Instrument definitions for a Planck venue.
+///
+/// The fields mirror the `planckd` options of the same names.
+/// Planck numbers its symbols from one and gives every symbol
+/// the same price band. The Planck adapter carries symbol
+/// identifiers and tick prices across unchanged, so each
+/// instrument here uses the symbol identifier as its own and
+/// a tick size of one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlanckMarketSpec {
+    /// Number of symbols. Identifiers run from one to this.
+    pub symbols: u32,
+
+    /// Lowest price, in ticks, the venue accepts.
+    pub band_low: i32,
+
+    /// Number of price ticks in the band.
+    pub band_ticks: u32,
+
+    pub max_orders_per_instrument: usize,
+}
+
+impl Default for PlanckMarketSpec {
+    fn default() -> Self {
+        Self {
+            symbols: 8,
+            band_low: 0,
+            band_ticks: 1 << 16,
+            max_orders_per_instrument: 65_536,
+        }
+    }
+}
+
+impl PlanckMarketSpec {
+    const INVALID: ServerError = ServerError::InvalidConfig("invalid planck market specification");
+
+    fn instrument(&self, symbol_id: u32) -> ServerResult<Instrument> {
+        let min_price = i64::from(self.band_low);
+        let max_price = min_price + i64::from(self.band_ticks) - 1;
+
+        Instrument::new(InstrumentConfig {
+            id: InstrumentId::new(symbol_id),
+            price_scale: 0,
+            quantity_scale: 0,
+            tick_size: Price::new(1),
+            lot_size: Quantity::new(1),
+            min_price: Price::new(min_price),
+            max_price: Price::new(max_price),
+            min_quantity: Quantity::new(1),
+            max_quantity: Quantity::new(u64::from(u32::MAX)),
+        })
+        .map_err(|_| Self::INVALID)
+    }
+
+    /// Builds one instrument per Planck symbol.
+    ///
+    /// # Errors
+    ///
+    /// Returns `InvalidConfig` if the parameters do not describe
+    /// a valid instrument, or `AllocationFailed`.
+    pub fn instruments(&self) -> ServerResult<Vec<Instrument>> {
+        if self.symbols == 0 || self.band_ticks == 0 || self.max_orders_per_instrument == 0 {
+            return Err(Self::INVALID);
+        }
+
+        let count = usize::try_from(self.symbols).map_err(|_| Self::INVALID)?;
+
+        let mut instruments = Vec::new();
+
+        instruments
+            .try_reserve_exact(count)
+            .map_err(|_| ServerError::AllocationFailed)?;
+
+        for symbol_id in 1..=self.symbols {
+            instruments.push(self.instrument(symbol_id)?);
+        }
+
+        Ok(instruments)
+    }
+
+    /// Sizes the book limits in `config` for this market.
+    ///
+    /// # Errors
+    ///
+    /// Returns `InvalidConfig` for an invalid specification.
+    pub fn size_books(&self, config: &mut ServerConfig) -> ServerResult<()> {
+        config.book.max_instruments = usize::try_from(self.symbols).map_err(|_| Self::INVALID)?;
+        config.book.max_orders = self.max_orders_per_instrument;
+        config.book.max_price_levels =
+            usize::try_from(self.band_ticks).map_err(|_| Self::INVALID)?;
+
+        Ok(())
+    }
+}
+
+// ============================================================
+// Feed format
+// ============================================================
+
+/// Wire format of the upstream feed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeedFormat {
+    /// Native Maxwell events and feed control datagrams.
+    Native,
+
+    /// The Planck venue's market data feed.
+    Planck,
+}
+
+impl FeedFormat {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Native => "native",
+            Self::Planck => "planck",
+        }
+    }
+}
+
+// ============================================================
 // Runtime configuration
 // ============================================================
 
@@ -180,13 +322,21 @@ pub struct RuntimeConfig {
     /// Local address the feed socket binds to.
     pub listen: SocketAddr,
 
-    /// Producer address for retransmission requests.
+    /// Producer address the feed is expected from.
     ///
-    /// When set, datagrams from any other address are ignored.
-    /// When unset, the source of the latest accepted datagram
-    /// is used.
+    /// When set, datagrams from any other address are ignored,
+    /// except those from the retransmit address. When unset,
+    /// the source of the latest accepted datagram is used.
     pub producer: Option<SocketAddr>,
 
+    /// Address retransmission requests are sent to.
+    ///
+    /// A native feed defaults to the producer address. A
+    /// Planck feed has a separate retransmit port, so the
+    /// address is required.
+    pub retransmit: Option<SocketAddr>,
+
+    pub format: FeedFormat,
     pub feed: FeedId,
     pub udp: UdpConfig,
     pub poll_interval: Duration,
@@ -209,6 +359,8 @@ impl RuntimeConfig {
         Self {
             listen,
             producer: None,
+            retransmit: None,
+            format: FeedFormat::Native,
             feed,
             udp: UdpConfig::default(),
             poll_interval: DEFAULT_POLL_INTERVAL,
@@ -223,8 +375,31 @@ impl RuntimeConfig {
     ///
     /// # Errors
     ///
-    /// Returns `InvalidConfig` for a zero interval or budget.
+    /// Returns `InvalidConfig` for a zero interval or budget,
+    /// or for a Planck feed without a retransmit address, with
+    /// a stream identifier above sixteen bits, or asked to
+    /// stop on a final watermark.
     pub fn validate(&self) -> ServerResult<()> {
+        if self.format == FeedFormat::Planck {
+            if self.retransmit.is_none() {
+                return Err(ServerError::InvalidConfig(
+                    "planck feed requires a retransmit address",
+                ));
+            }
+
+            if u16::try_from(self.feed.stream_id.raw()).is_err() {
+                return Err(ServerError::InvalidConfig(
+                    "planck stream identifier must fit in sixteen bits",
+                ));
+            }
+
+            if self.exit_on_final {
+                return Err(ServerError::InvalidConfig(
+                    "planck feed has no final watermark to stop on",
+                ));
+            }
+        }
+
         if self.poll_interval.is_zero() {
             return Err(ServerError::InvalidConfig(
                 "poll interval must be greater than zero",
@@ -336,6 +511,8 @@ pub struct Runtime {
     socket: UdpUnicast,
     buffer: ReceiveBuffer,
     control: [u8; CONTROL_SIZE],
+    planck: Option<PlanckAdapter>,
+    planck_events: Vec<EventEnvelope>,
     started: Instant,
     last_datagram: Instant,
     producer: Option<SocketAddr>,
@@ -359,6 +536,25 @@ impl Runtime {
         instruments: &[Instrument],
     ) -> ServerResult<Self> {
         config.validate()?;
+
+        let mut planck = None;
+        let mut planck_events = Vec::new();
+
+        if config.format == FeedFormat::Planck {
+            // The venue answers at most this many messages per
+            // request. A larger request could never complete.
+            if server_config.recovery.max_request_batch > u64::from(MAX_RETRANSMIT_COUNT) {
+                return Err(ServerError::InvalidConfig(
+                    "planck retransmission requests are limited to 512 messages",
+                ));
+            }
+
+            planck_events
+                .try_reserve_exact(MAX_EVENTS_PER_DATAGRAM)
+                .map_err(|_| ServerError::AllocationFailed)?;
+
+            planck = Some(PlanckAdapter::new(config.feed));
+        }
 
         let mut server = Server::new(server_config, config.feed)?;
 
@@ -387,6 +583,8 @@ impl Runtime {
             socket,
             buffer,
             control: [0; CONTROL_SIZE],
+            planck,
+            planck_events,
             started,
             last_datagram: started,
             producer: config.producer,
@@ -443,9 +641,12 @@ impl Runtime {
     // --------------------------------------------------------
 
     /// Applies the source address policy to one datagram.
+    ///
+    /// Retransmitted events may come from the retransmit
+    /// address, so that source is accepted as well.
     fn accept_source(&mut self, source: SocketAddr) -> bool {
         match self.config.producer {
-            Some(expected) if expected != source => {
+            Some(expected) if expected != source && self.config.retransmit != Some(source) => {
                 self.stats.foreign += 1;
                 false
             }
@@ -505,10 +706,12 @@ impl Runtime {
     ///
     /// A gap first seen behind a newly arrived event may be
     /// nothing more than two datagrams that swapped places, so
-    /// the request waits for one more datagram. A gap reached
-    /// by replaying buffered events is already old and is
-    /// requested at once, which keeps recovery ahead of a
-    /// lossy feed.
+    /// the request waits for one more datagram. A gap that is
+    /// still open after an event was applied in order, or
+    /// after buffered events were replayed, is already old and
+    /// is requested at once. That keeps recovery ahead of a
+    /// lossy feed and lets a long catch-up proceed without
+    /// waiting on the poll interval between requests.
     fn schedule_recovery(&mut self, outcome: RecoveryOutcome) -> ServerResult<()> {
         let Some(request) = self.server.recovery().pending_request() else {
             self.deferred_request = None;
@@ -517,7 +720,7 @@ impl Runtime {
 
         let seen_before = self.deferred_request == Some(request.id());
 
-        if seen_before || outcome == RecoveryOutcome::Replayed {
+        if seen_before || outcome != RecoveryOutcome::Buffered {
             return self.dispatch_recovery();
         }
 
@@ -526,27 +729,50 @@ impl Runtime {
         Ok(())
     }
 
-    fn handle_event(&mut self, source: SocketAddr, now: MonotonicTimestamp) -> ServerResult<()> {
-        let mut outcome = self.server.ingest_payload(self.buffer.as_slice(), now);
+    /// Offers one event to the server.
+    ///
+    /// A translated event is passed in. `None` means the
+    /// receive buffer holds one native event still to decode.
+    fn ingest(
+        &mut self,
+        event: Option<EventEnvelope>,
+        now: MonotonicTimestamp,
+    ) -> ServerResult<RecoveryOutcome> {
+        match event {
+            Some(event) => self.server.ingest_event(event, now),
+            None => self.server.ingest_payload(self.buffer.as_slice(), now),
+        }
+    }
+
+    /// Admits one event and schedules any recovery it reveals.
+    ///
+    /// Returns whether the server consumed the event.
+    fn admit(
+        &mut self,
+        event: Option<EventEnvelope>,
+        source: SocketAddr,
+        now: MonotonicTimestamp,
+    ) -> ServerResult<bool> {
+        let mut outcome = self.ingest(event, now);
 
         if matches!(outcome, Ok(RecoveryOutcome::InputBlocked)) {
             // A pending publication holds new input back. Try
-            // to clear it once before giving the datagram up.
+            // to clear it once before giving the event up.
             self.server.retry_publication()?;
 
-            outcome = self.server.ingest_payload(self.buffer.as_slice(), now);
+            outcome = self.ingest(event, now);
         }
 
         let outcome = match outcome {
             Ok(outcome) => outcome,
-            Err(error) => return self.reject(error),
+            Err(error) => return self.reject(error).map(|()| false),
         };
 
         if outcome == RecoveryOutcome::InputBlocked {
-            // The datagram cannot be retained. Recovery will
-            // request the event again once the gap is visible.
+            // The event cannot be retained. Recovery will
+            // request it again once the gap is visible.
             self.stats.blocked += 1;
-            return Ok(());
+            return Ok(false);
         }
 
         self.stats.events += 1;
@@ -559,7 +785,73 @@ impl Runtime {
             _ => {}
         }
 
-        self.schedule_recovery(outcome)
+        self.schedule_recovery(outcome)?;
+
+        Ok(true)
+    }
+
+    fn handle_event(&mut self, source: SocketAddr, now: MonotonicTimestamp) -> ServerResult<()> {
+        self.admit(None, source, now).map(drop)
+    }
+
+    /// Translates one Planck datagram and admits its events.
+    fn handle_planck(
+        &mut self,
+        adapter: PlanckAdapter,
+        source: SocketAddr,
+        now: MonotonicTimestamp,
+    ) -> ServerResult<()> {
+        // The buffer is taken for the duration of the call and
+        // put back afterwards, so its storage is reused.
+        let mut events = std::mem::take(&mut self.planck_events);
+
+        events.clear();
+
+        let result = self.admit_planck(adapter, &mut events, source, now);
+
+        self.planck_events = events;
+
+        result
+    }
+
+    fn admit_planck(
+        &mut self,
+        adapter: PlanckAdapter,
+        events: &mut Vec<EventEnvelope>,
+        source: SocketAddr,
+        now: MonotonicTimestamp,
+    ) -> ServerResult<()> {
+        let Ok(summary) = adapter.translate_datagram(self.buffer.as_slice(), events) else {
+            self.stats.rejected += 1;
+            return Ok(());
+        };
+
+        if summary.is_heartbeat() {
+            self.stats.heartbeats += 1;
+            self.producer = Some(source);
+
+            // A heartbeat names the next sequence to be sent,
+            // so the last published one is the one before it.
+            let next = summary.next_sequence.raw();
+
+            if next > 1 {
+                self.server
+                    .observe_upstream_watermark(SequenceNumber::new(next - 1), now)?;
+            }
+
+            return Ok(());
+        }
+
+        for event in events.iter() {
+            // An event the server does not consume leaves a
+            // gap. The rest of the datagram would only be
+            // buffered behind it, so it is left to recovery.
+            if !self.admit(Some(*event), source, now)? {
+                break;
+            }
+        }
+
+        Ok(())
     }
 
     /// Reads datagrams until the budget is spent or the socket
@@ -579,7 +871,9 @@ impl Runtime {
 
             let now = self.now();
 
-            if ControlMessage::matches(self.buffer.as_slice()) {
+            if let Some(adapter) = self.planck {
+                self.handle_planck(adapter, datagram.source, now)?;
+            } else if ControlMessage::matches(self.buffer.as_slice()) {
                 self.handle_control(datagram.source, now)?;
             } else {
                 self.handle_event(datagram.source, now)?;
@@ -622,17 +916,33 @@ impl Runtime {
             }
         };
 
-        let Some(producer) = self.producer else {
+        let Some(destination) = self.config.retransmit.or(self.producer) else {
             return Ok(());
         };
 
-        let message = ControlMessage::RetransmitRequest(RetransmitRequest {
-            feed: request.feed,
-            request_id: request.id.raw(),
-            range: request.range,
-        });
+        let sent = if self.planck.is_some() {
+            // Validation proved that the stream fits, and that
+            // one request never exceeds what the venue answers.
+            let stream_id = u16::try_from(request.feed.stream_id.raw())
+                .map_err(|_| ServerError::InvalidConfig("planck stream identifier too large"))?;
 
-        if self.send_control(message, producer)? {
+            let datagram = PlanckRetransmitRequest::new(stream_id, request.range).to_bytes();
+
+            matches!(
+                self.socket.send_to(&datagram, destination)?,
+                WriteOutcome::Written(_),
+            )
+        } else {
+            let message = ControlMessage::RetransmitRequest(RetransmitRequest {
+                feed: request.feed,
+                request_id: request.id.raw(),
+                range: request.range,
+            });
+
+            self.send_control(message, destination)?
+        };
+
+        if sent {
             self.server.acknowledge_recovery_request(request.id)?;
             self.stats.retransmit_requests += 1;
             self.deferred_request = None;
@@ -778,7 +1088,13 @@ impl Runtime {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RunOptions {
     pub runtime: RuntimeConfig,
+
+    /// Market for a native feed.
     pub market: MarketSpec,
+
+    /// Market for a Planck feed.
+    pub planck_market: PlanckMarketSpec,
+
     pub request_batch: u64,
 }
 
@@ -797,14 +1113,25 @@ impl RunOptions {
     /// # Errors
     ///
     /// Returns `InvalidConfig` for an unknown option, a missing
-    /// or malformed value, or a missing `--listen` address.
+    /// or malformed value, a missing `--listen` address, or an
+    /// option that does not apply to the selected feed format.
+    #[allow(clippy::too_many_lines)]
     pub fn parse(args: impl IntoIterator<Item = String>) -> ServerResult<Self> {
         let mut args = args.into_iter();
 
         let mut listen: Option<SocketAddr> = None;
         let mut producer = None;
-        let mut stream_id = 1u32;
+        let mut retransmit = None;
+        let mut format = FeedFormat::Native;
+        let mut stream_id: Option<u32> = None;
         let mut session_id = 1u64;
+        let mut max_orders: Option<usize> = None;
+        let mut planck_market = PlanckMarketSpec::default();
+
+        // Market options belong to one feed format each. Using
+        // one with the other format is reported, not ignored.
+        let mut native_market_option = false;
+        let mut planck_market_option = false;
         let mut exit_on_final = false;
         let mut idle_timeout = None;
         let mut status_interval = None;
@@ -817,7 +1144,21 @@ impl RunOptions {
             match option.as_str() {
                 "--listen" => listen = Some(value(args, "invalid --listen address")?),
                 "--producer" => producer = Some(value(args, "invalid --producer address")?),
-                "--stream-id" => stream_id = value(args, "invalid --stream-id")?,
+                "--retransmit" => {
+                    retransmit = Some(value(args, "invalid --retransmit address")?);
+                }
+                "--feed" => {
+                    format = match args.next().as_deref() {
+                        Some("native") => FeedFormat::Native,
+                        Some("planck") => FeedFormat::Planck,
+                        _ => {
+                            return Err(ServerError::InvalidConfig(
+                                "--feed must be native or planck",
+                            ));
+                        }
+                    };
+                }
+                "--stream-id" => stream_id = Some(value(args, "invalid --stream-id")?),
                 "--session-id" => session_id = value(args, "invalid --session-id")?,
                 "--exit-on-final" => exit_on_final = true,
                 "--idle-timeout-ms" => {
@@ -833,27 +1174,66 @@ impl RunOptions {
                     )?));
                 }
                 "--request-batch" => request_batch = value(args, "invalid --request-batch")?,
+                "--max-orders" => max_orders = Some(value(args, "invalid --max-orders")?),
                 "--instruments" => {
                     market.instrument_count = value(args, "invalid --instruments")?;
-                }
-                "--max-orders" => {
-                    market.max_orders_per_instrument = value(args, "invalid --max-orders")?;
+                    native_market_option = true;
                 }
                 "--reference-price" => {
                     market.reference_price = value(args, "invalid --reference-price")?;
+                    native_market_option = true;
                 }
-                "--tick-size" => market.tick_size = value(args, "invalid --tick-size")?,
-                "--lot-size" => market.lot_size = value(args, "invalid --lot-size")?,
+                "--tick-size" => {
+                    market.tick_size = value(args, "invalid --tick-size")?;
+                    native_market_option = true;
+                }
+                "--lot-size" => {
+                    market.lot_size = value(args, "invalid --lot-size")?;
+                    native_market_option = true;
+                }
                 "--max-price-distance-ticks" => {
                     market.max_price_distance_ticks =
                         value(args, "invalid --max-price-distance-ticks")?;
+                    native_market_option = true;
                 }
                 "--max-order-quantity-lots" => {
                     market.max_order_quantity_lots =
                         value(args, "invalid --max-order-quantity-lots")?;
+                    native_market_option = true;
+                }
+                "--symbols" => {
+                    planck_market.symbols = value(args, "invalid --symbols")?;
+                    planck_market_option = true;
+                }
+                "--band-low" => {
+                    planck_market.band_low = value(args, "invalid --band-low")?;
+                    planck_market_option = true;
+                }
+                "--band-ticks" => {
+                    planck_market.band_ticks = value(args, "invalid --band-ticks")?;
+                    planck_market_option = true;
                 }
                 _ => return Err(ServerError::InvalidConfig("unknown run option")),
             }
+        }
+
+        match format {
+            FeedFormat::Native if planck_market_option => {
+                return Err(ServerError::InvalidConfig(
+                    "--symbols, --band-low and --band-ticks need --feed planck",
+                ));
+            }
+            FeedFormat::Planck if native_market_option => {
+                return Err(ServerError::InvalidConfig(
+                    "native market options cannot be used with --feed planck",
+                ));
+            }
+            _ => {}
+        }
+
+        if let Some(max_orders) = max_orders {
+            market.max_orders_per_instrument = max_orders;
+            planck_market.max_orders_per_instrument = max_orders;
         }
 
         let listen = listen.ok_or(ServerError::InvalidConfig("run requires --listen <ADDR>"))?;
@@ -864,11 +1244,25 @@ impl RunOptions {
             ));
         }
 
+        if format == FeedFormat::Planck && request_batch > u64::from(MAX_RETRANSMIT_COUNT) {
+            return Err(ServerError::InvalidConfig(
+                "--request-batch cannot exceed 512 with --feed planck",
+            ));
+        }
+
+        // Planck numbers its streams by shard, from zero.
+        let stream_id = stream_id.unwrap_or(match format {
+            FeedFormat::Native => 1,
+            FeedFormat::Planck => 0,
+        });
+
         let feed = FeedId::new(StreamId::new(stream_id), SessionId::new(session_id));
 
         let mut runtime = RuntimeConfig::new(listen, feed);
 
+        runtime.format = format;
         runtime.producer = producer;
+        runtime.retransmit = retransmit;
         runtime.exit_on_final = exit_on_final;
         runtime.idle_timeout = idle_timeout;
         runtime.status_interval = status_interval;
@@ -877,6 +1271,7 @@ impl RunOptions {
         Ok(Self {
             runtime,
             market,
+            planck_market,
             request_batch,
         })
     }
@@ -889,7 +1284,11 @@ impl RunOptions {
     pub fn server_config(&self) -> ServerResult<ServerConfig> {
         let mut config = ServerConfig::default();
 
-        self.market.size_books(&mut config)?;
+        match self.runtime.format {
+            FeedFormat::Native => self.market.size_books(&mut config)?,
+            FeedFormat::Planck => self.planck_market.size_books(&mut config)?,
+        }
+
         config.recovery.max_request_batch = self.request_batch;
         config.validate()?;
 
@@ -902,7 +1301,10 @@ impl RunOptions {
     ///
     /// Returns any error from [`Runtime::bind`].
     pub fn bind(&self) -> ServerResult<Runtime> {
-        let instruments = self.market.instruments()?;
+        let instruments = match self.runtime.format {
+            FeedFormat::Native => self.market.instruments()?,
+            FeedFormat::Planck => self.planck_market.instruments()?,
+        };
 
         Runtime::bind(self.runtime, self.server_config()?, &instruments)
     }
@@ -915,25 +1317,37 @@ Usage:
 
 Feed:
   --listen <ADDR>                 Local UDP address for the feed
+  --feed <FORMAT>                 native or planck. Default: native
   --producer <ADDR>               Producer address. Other sources are ignored.
                                   Default: learned from the feed.
-  --stream-id <N>                 Feed stream identifier. Default: 1
+  --retransmit <ADDR>             Where retransmission requests are sent.
+                                  Default: the producer. Required for planck.
+  --stream-id <N>                 Feed stream identifier.
+                                  Default: 1, or 0 for planck (the shard)
   --session-id <N>                Feed session identifier. Default: 1
-  --request-batch <N>             Events per retransmission request. Default: 128
+  --request-batch <N>             Events per retransmission request.
+                                  Default: 128. At most 512 for planck.
 
 Stopping:
-  --exit-on-final                 Stop once the producer's final watermark is applied
+  --exit-on-final                 Stop once the producer's final watermark is
+                                  applied. Native feed only.
   --idle-timeout-ms <N>           Stop after N milliseconds without a datagram
   --status-interval-ms <N>        Write a status line every N milliseconds
 
-Market (must match the producer):
+Market, native feed (must match the producer):
   --instruments <N>               Default: 10
   --max-orders <N>                Resting orders per instrument. Default: 1024
   --reference-price <N>           Default: 1000000
   --tick-size <N>                 Default: 100
   --lot-size <N>                  Default: 1
   --max-price-distance-ticks <N>  Default: 100
-  --max-order-quantity-lots <N>   Default: 100";
+  --max-order-quantity-lots <N>   Default: 100
+
+Market, planck feed (must match the planckd options of the same names):
+  --symbols <N>                   Symbols, numbered from 1. Default: 8
+  --band-low <N>                  Lowest price in ticks. Default: 0
+  --band-ticks <N>                Ticks in the price band. Default: 65536
+  --max-orders <N>                Resting orders per symbol. Default: 65536";
 
 // ============================================================
 // Tests
@@ -1099,6 +1513,194 @@ mod tests {
         assert!(parse(&["--listen", "127.0.0.1:9100", "--request-batch", "0"]).is_err());
         assert!(parse(&["--listen", "127.0.0.1:9100", "--idle-timeout-ms", "0"]).is_err());
         assert!(parse(&["--listen", "127.0.0.1:9100", "--instruments", "x"]).is_err());
+    }
+
+    #[test]
+    fn planck_market_mirrors_planckd_defaults() {
+        let market = PlanckMarketSpec::default();
+        let instruments = market.instruments().unwrap();
+
+        // Planck numbers symbols from one and uses one band.
+        assert_eq!(instruments.len(), 8);
+        assert_eq!(instruments[0].id(), InstrumentId::new(1));
+        assert_eq!(instruments[7].id(), InstrumentId::new(8));
+
+        for instrument in &instruments {
+            assert_eq!(instrument.tick_size(), Price::new(1));
+            assert_eq!(instrument.min_price(), Price::new(0));
+            assert_eq!(instrument.max_price(), Price::new(65_535));
+            assert_eq!(instrument.price_level_count(), Some(65_536));
+        }
+
+        let mut config = ServerConfig::default();
+
+        market.size_books(&mut config).unwrap();
+
+        assert_eq!(config.book.max_instruments, 8);
+        assert_eq!(config.book.max_price_levels, 65_536);
+        assert_eq!(config.book.max_orders, 65_536);
+
+        config.validate().unwrap();
+    }
+
+    #[test]
+    fn planck_market_supports_a_negative_band() {
+        let market = PlanckMarketSpec {
+            symbols: 1,
+            band_low: -512,
+            band_ticks: 1_024,
+            max_orders_per_instrument: 16,
+        };
+
+        let instrument = market.instruments().unwrap()[0];
+
+        assert_eq!(instrument.min_price(), Price::new(-512));
+        assert_eq!(instrument.max_price(), Price::new(511));
+    }
+
+    #[test]
+    fn planck_market_rejects_invalid_parameters() {
+        let valid = PlanckMarketSpec::default();
+
+        for invalid in [
+            PlanckMarketSpec {
+                symbols: 0,
+                ..valid
+            },
+            PlanckMarketSpec {
+                band_ticks: 0,
+                ..valid
+            },
+            PlanckMarketSpec {
+                max_orders_per_instrument: 0,
+                ..valid
+            },
+        ] {
+            assert!(invalid.instruments().is_err());
+        }
+    }
+
+    #[test]
+    fn parses_planck_options() {
+        let options = parse(&[
+            "--listen",
+            "127.0.0.1:30001",
+            "--feed",
+            "planck",
+            "--retransmit",
+            "127.0.0.1:30000",
+            "--symbols",
+            "4",
+            "--band-low",
+            "-100",
+            "--band-ticks",
+            "4096",
+            "--max-orders",
+            "2048",
+        ])
+        .unwrap();
+
+        assert_eq!(options.runtime.format, FeedFormat::Planck);
+
+        assert_eq!(
+            options.runtime.retransmit,
+            Some("127.0.0.1:30000".parse().unwrap()),
+        );
+
+        // Planck streams are numbered by shard, from zero.
+        assert_eq!(
+            options.runtime.feed,
+            FeedId::new(StreamId::new(0), SessionId::new(1)),
+        );
+
+        assert_eq!(
+            options.planck_market,
+            PlanckMarketSpec {
+                symbols: 4,
+                band_low: -100,
+                band_ticks: 4_096,
+                max_orders_per_instrument: 2_048,
+            },
+        );
+
+        let config = options.server_config().unwrap();
+
+        assert_eq!(config.book.max_instruments, 4);
+        assert_eq!(config.book.max_price_levels, 4_096);
+        assert_eq!(config.book.max_orders, 2_048);
+    }
+
+    #[test]
+    fn planck_stream_can_be_chosen() {
+        let options = parse(&[
+            "--listen",
+            "127.0.0.1:30003",
+            "--feed",
+            "planck",
+            "--retransmit",
+            "127.0.0.1:30000",
+            "--stream-id",
+            "2",
+            "--session-id",
+            "9",
+        ])
+        .unwrap();
+
+        assert_eq!(
+            options.runtime.feed,
+            FeedId::new(StreamId::new(2), SessionId::new(9)),
+        );
+
+        assert_eq!(options.planck_market, PlanckMarketSpec::default());
+    }
+
+    #[test]
+    fn native_feed_is_the_default() {
+        let options = parse(&["--listen", "127.0.0.1:9100"]).unwrap();
+
+        assert_eq!(options.runtime.format, FeedFormat::Native);
+        assert_eq!(options.runtime.retransmit, None);
+        assert_eq!(FeedFormat::Native.as_str(), "native");
+        assert_eq!(FeedFormat::Planck.as_str(), "planck");
+    }
+
+    #[test]
+    fn rejects_invalid_planck_options() {
+        const BASE: [&str; 6] = [
+            "--listen",
+            "127.0.0.1:30001",
+            "--feed",
+            "planck",
+            "--retransmit",
+            "127.0.0.1:30000",
+        ];
+
+        let with = |extra: &[&str]| {
+            let mut args = BASE.to_vec();
+            args.extend_from_slice(extra);
+            parse(&args)
+        };
+
+        assert!(with(&[]).is_ok());
+
+        // Planck needs somewhere to send gap requests.
+        assert!(parse(&["--listen", "127.0.0.1:30001", "--feed", "planck"]).is_err());
+
+        assert!(parse(&["--listen", "127.0.0.1:30001", "--feed", "other"]).is_err());
+        assert!(parse(&["--listen", "127.0.0.1:30001", "--feed"]).is_err());
+
+        // Planck has no final watermark and a request limit.
+        assert!(with(&["--exit-on-final"]).is_err());
+        assert!(with(&["--request-batch", "513"]).is_err());
+        assert!(with(&["--request-batch", "512"]).is_ok());
+        assert!(with(&["--stream-id", "65536"]).is_err());
+
+        // Market options belong to one feed format each.
+        assert!(with(&["--instruments", "4"]).is_err());
+        assert!(with(&["--tick-size", "5"]).is_err());
+
+        assert!(parse(&["--listen", "127.0.0.1:9100", "--symbols", "4"]).is_err());
+        assert!(parse(&["--listen", "127.0.0.1:9100", "--band-ticks", "64"]).is_err());
     }
 
     #[test]

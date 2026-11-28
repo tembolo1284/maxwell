@@ -59,13 +59,14 @@ results.
 | maxwell-gateway | Implemented |
 | maxwell-client | Implemented |
 | maxwell-metrics | Implemented |
+| maxwell-planck | Implemented, translation only |
 | maxwell-server | Implemented |
 | maxwell-simulator | Implemented |
 | maxwell-replay | Implemented |
 | maxwell-cli | Implemented |
 
-The workspace contains ten foundational libraries and
-four applications.
+The workspace contains ten foundational libraries, one
+interoperability adapter and four applications.
 
 Production networking and cloud deployment remain
 future integration workstreams.
@@ -506,6 +507,8 @@ flowchart LR
 
 ### Work Items
 
+Complete:
+
 - Review Planck's event representation.
 - Define the cross-language protocol contract.
 - Map financial domain values.
@@ -513,10 +516,25 @@ flowchart LR
 - Reconcile sequence ownership.
 - Reconcile timestamp semantics.
 - Implement the required adapter.
-- Add binary golden-vector tests.
+- Add binary golden-vector tests. These live in the Planck
+  repository, beside the planck-wire crate.
+- Rebuild a book from Planck datagrams in an integration
+  test.
+
+Remaining:
+
+- Receive the Planck feed from a socket in the server
+  runtime.
+- Retain unconsumed events when ingestion is blocked
+  partway through a datagram.
+- Request retransmission in Planck's format.
+- Assign session identity across venue restarts.
+- Introduce a shared instrument master.
 - Validate live event ingestion.
 - Compare reconstructed state against Planck state.
-- Define remote recovery contracts.
+
+The contract is recorded in
+[Protocol Specification](protocol.md), section 24.
 
 ### Acceptance Criteria
 
@@ -604,7 +622,7 @@ Priority definitions:
 | TD-007 | P1 | Recovery and publication runtime budget review |
 | TD-008 | P1 | Explicit snapshot watermark integration review |
 | TD-009 | P1 | FIFO-priority reconstruction coverage |
-| TD-010 | P1 | Planck protocol adapter |
+| TD-010 | P1 | Planck live ingestion and recovery. Translation is complete. |
 | TD-011 | P1 | Journal rotation and finalization workflow |
 | TD-012 | P1 | Cloud archival and retrieval |
 | TD-013 | P1 | Structured operational logging |
@@ -634,9 +652,10 @@ financial scales, event kinds, or timestamp conventions.
 
 Mitigation:
 
-- Explicit protocol mapping.
-- Binary golden vectors.
-- Cross-language integration tests.
+- Explicit protocol mapping. Complete.
+- Binary golden vectors. Complete, in the Planck repository.
+- Cross-language integration tests. Outstanding: nothing
+  yet runs a Planck process against a Maxwell process.
 
 ### Sequence Ownership
 

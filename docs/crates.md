@@ -6,8 +6,8 @@ This document describes the responsibilities, ownership
 boundaries, and principal invariants of each Maxwell
 workspace package.
 
-The workspace contains ten foundational library crates
-and four applications.
+The workspace contains ten foundational library crates,
+one interoperability adapter and four applications.
 
 Public Rust interfaces and Cargo manifests remain the
 authoritative references for exact signatures and
@@ -27,6 +27,7 @@ compile-time dependencies.
 | maxwell-gateway | crates/maxwell-gateway | Downstream sessions |
 | maxwell-client | crates/maxwell-client | Consumer market state |
 | maxwell-metrics | crates/maxwell-metrics | Instrumentation |
+| maxwell-planck | crates/maxwell-planck | Planck feed translation |
 | maxwell-server | apps/maxwell-server | Integrated server |
 | maxwell-simulator | apps/maxwell-simulator | Synthetic market generation |
 | maxwell-replay | apps/maxwell-replay | Recording and replay |
@@ -338,6 +339,64 @@ Metric values and registry state.
 Production monitoring endpoints and cloud exporters
 remain separate integration concerns.
 
+## 12A. maxwell-planck
+
+### Responsibility
+
+Translates the Planck market data feed into canonical
+Maxwell events.
+
+It is the only package that knows both vocabularies.
+
+### Capabilities
+
+- Whole-datagram translation into event envelopes.
+- Single-message translation.
+- Stream identity checking.
+- Sequence and exchange timestamp propagation.
+- A summary of the sequence numbers each datagram covered.
+- Heartbeat recognition.
+
+### Invariants
+
+- Translation is all-or-nothing for each datagram.
+- A rejected datagram leaves the output buffer unchanged.
+- Translation is stateless and repeatable.
+- No allocation occurs when the caller supplies a buffer
+  of MAX_EVENTS_PER_DATAGRAM events.
+- Maxwell discriminants are never derived from wire values
+  by casting.
+
+### Ownership
+
+None. The adapter holds a feed identity and no mutable state.
+
+Sequence continuity, loss detection and retransmission
+belong to the recovery coordinator.
+
+### Dependencies
+
+maxwell-core, and planck-wire from the Planck repository.
+
+planck-wire is the Rust implementation of the Planck wire
+protocol. It is maintained beside the C++ headers it mirrors
+and is verified against bytes the C++ code produces. It has
+no dependencies of its own.
+
+Cargo.lock pins the Planck commit. To adopt a newer one:
+
+```bash
+cargo update -p planck-wire
+```
+
+### Current Boundaries
+
+The adapter translates bytes it is given. It opens no socket.
+
+Receiving the live Planck feed, requesting retransmission
+in Planck's format, and choosing a session identifier when
+a venue restarts remain future work.
+
 ## 13. maxwell-server
 
 ### Responsibility
@@ -567,6 +626,7 @@ distributed operational commands remain future extensions.
 | Historical read position | Replay reader |
 | Pending replay record | Replay engine |
 | Command configuration | CLI |
+| Planck feed translation | Planck adapter, stateless |
 
 Mutable state should not have multiple independent owners.
 
@@ -574,7 +634,7 @@ Mutable state should not have multiple independent owners.
 
 | Changed Component | Review Related Components |
 |-------------------|---------------------------|
-| Core | All domain consumers |
+| Core | All domain consumers, Planck adapter |
 | Protocol | Transport, server, replay, Planck adapter |
 | Sequencer | Recovery, server, client |
 | Book | Server, recovery, reconstruction tests |
@@ -584,6 +644,7 @@ Mutable state should not have multiple independent owners.
 | Gateway | Server, publisher, client |
 | Client | Gateway, protocol |
 | Metrics | Server, simulator, operational reporting |
+| Planck adapter | Server upstream runtime, Planck wire protocol |
 | Server | Simulator integration, replay reconstruction |
 | Simulator | Server integration, recording, benchmarks |
 | Replay | CLI, reconstruction tests |

@@ -506,26 +506,120 @@ use the same programming-language primitive types.
 
 ## 24. Planck Interoperability
 
-Live Planck interoperability requires an explicit mapping
-between Planck's event representation and Maxwell's
-native domain model.
+Planck market data reaches Maxwell through an explicit
+mapping between Planck's wire format and Maxwell's native
+domain model. The mapping is implemented by maxwell-planck.
 
-The integration must reconcile:
+The translation is implemented and tested on bytes. Live
+socket ingestion and recovery are not. See 24.7.
 
-- Byte order.
-- Message framing.
-- Event-kind mappings.
-- Identifier widths.
-- Price and quantity scales.
-- Sequence ownership.
-- Feed identity.
-- Timestamp units.
-- Recovery contracts.
+### 24.1 Wire Format Ownership
 
-Cross-language golden-vector tests should verify C++ and
-Rust encoding and decoding behavior.
+Planck's wire format belongs to Planck. Its Rust codec,
+planck-wire, lives in the Planck repository and is
+checked against fixture files that the C++ test suite
+also checks. Those fixture files are the cross-language
+golden vectors.
 
-This integration is planned rather than complete.
+Maxwell does not decode Planck bytes itself. It depends
+on planck-wire and translates the decoded messages.
+
+Maxwell's native protocol is unchanged and remains
+distinct from Planck's.
+
+### 24.2 Framing
+
+A Planck datagram is a 16 byte header followed by zero or
+more fixed-size messages. All fields are little-endian.
+
+| Offset | Size | Field |
+|--------|------|-------|
+| 0 | 8 | Sequence number of the first message |
+| 8 | 2 | Message count |
+| 10 | 2 | Stream identifier |
+| 12 | 4 | Reserved, zero |
+
+Each later message carries the next sequence number.
+A count of zero is a heartbeat.
+
+One datagram therefore yields several Maxwell events.
+Translation is all-or-nothing: a datagram with any
+rejected message yields none.
+
+### 24.3 Event Mapping
+
+| Planck Message | Maxwell Event |
+|----------------|---------------|
+| MdAddOrder | OrderAdded |
+| MdExecuted | OrderExecuted |
+| MdDeleted | OrderDeleted |
+
+Planck sends no deletion for an order that an execution
+fills completely. A Maxwell book removes an order whose
+remaining quantity reaches zero, so no synthetic event is
+required.
+
+An order that trades without ever resting appears only as
+the MdExecuted of the order it traded against.
+
+Planck does not currently publish order modifications,
+standalone trades, price-level updates, book clears or
+trading status.
+
+### 24.4 Field Mapping
+
+| Planck | Width | Maxwell | Rule |
+|--------|-------|---------|------|
+| Message sequence | 64 | SequenceNumber | Unchanged. Zero is rejected. |
+| stream_id | 16 | StreamId | Must equal the configured stream. |
+| None | | SessionId | Supplied by configuration. |
+| symbol_id | 16 | InstrumentId | Unchanged. |
+| order_id | 64 | OrderId | Unchanged. |
+| match_id | 64 | TradeId | Unchanged. |
+| price | 32, signed | Price | Unchanged. The unit is the Planck tick. |
+| qty | 32 | Quantity | Unchanged. |
+| side | 8 | Side | Mapped by name, never by cast. |
+| timestamp | 64 | ExchangeTimestamp | Nanoseconds since the Unix epoch. |
+
+### 24.5 Instrument Configuration
+
+A Maxwell instrument fed by Planck must be registered with:
+
+- A tick size of one and a lot size of one.
+- A price range equal to the Planck price band of the
+  symbol: from `--band-low` to `--band-low` plus
+  `--band-ticks` minus one.
+
+The Planck default band of 65,536 ticks is exactly as wide
+as the default Maxwell book. A wider band requires a larger
+BookConfig::max_price_levels.
+
+Symbol and instrument definitions are currently agreed by
+hand. A shared instrument master is future work.
+
+### 24.6 Feed Identity and Sequence Ownership
+
+Planck owns the sequence numbers. Maxwell applies them
+without renumbering.
+
+Each Planck matching shard publishes its own stream with
+its own sequence numbers. One adapter serves one shard.
+A datagram from another stream is rejected.
+
+The Planck feed carries no session identifier. The
+application assigns one when it constructs the adapter.
+
+### 24.7 Not Yet Implemented
+
+- Receiving the Planck feed from a socket.
+- Detecting loss from datagram summaries and requesting
+  retransmission in Planck's format.
+- Choosing a new session identifier when a venue restarts
+  and its sequence numbers begin again.
+- Retaining the unconsumed events of a datagram when
+  publication backpressure blocks ingestion partway through.
+- A shared instrument master.
+- Comparing reconstructed books against Planck's own.
 
 ## 25. Related Documentation
 

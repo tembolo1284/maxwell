@@ -172,8 +172,9 @@ fn run_feed() -> ServerResult<()> {
     let mut runtime = options.bind()?;
 
     println!(
-        "Maxwell server listening on {} for feed {}",
+        "Maxwell server listening on {} for {} feed {}",
         runtime.local_addr()?,
+        options.runtime.format.as_str(),
         options.runtime.feed,
     );
 
@@ -196,6 +197,16 @@ fn run_feed() -> ServerResult<()> {
     println!("Blocked events: {}", stats.blocked);
     println!("Retransmission requests: {}", stats.retransmit_requests);
     println!("Resynchronizations: {}", stats.resynchronizations);
+
+    // Totals over every reconstructed book. A venue that has
+    // cancelled or filled every order leaves none resting.
+    let books = runtime.server().pipeline().books();
+    let resting: usize = books.iter().map(|book| book.order_count()).sum();
+    let consistent = books.iter().all(|book| book.validate_consistency().is_ok());
+
+    println!("Instruments: {}", books.instrument_count());
+    println!("Resting orders: {resting}");
+    println!("Books consistent: {consistent}");
 
     Ok(())
 }

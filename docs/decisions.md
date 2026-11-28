@@ -44,6 +44,7 @@ structure.
 | 029 | Provide a unified operational CLI |
 | 030 | Define explicit benchmark boundaries |
 | 031 | Deploy an incremental distributed baseline |
+| 032 | Translate Planck through a dedicated adapter crate |
 
 ## ADR-001: Use Rust for Market Data Infrastructure
 
@@ -721,6 +722,76 @@ a development environment.
 Production recovery, security, durability, and availability
 guarantees must not be inferred from successful deployment.
 
+## ADR-032: Translate Planck Through a Dedicated Adapter Crate
+
+Status: Accepted
+
+### Context
+
+Planck publishes market data in its own binary format.
+Maxwell has its own native protocol and domain model.
+
+Three Rust programs need Planck's format: Maxwell for the
+feed, and later a risk engine and a trading screen for
+order entry and fills.
+
+### Decision
+
+Decode Planck bytes with planck-wire, a Rust crate kept in
+the Planck repository.
+
+Translate decoded messages into Maxwell events in a new
+crate, maxwell-planck, that depends on planck-wire and
+maxwell-core and on nothing else.
+
+Feed translated events to the server through its existing
+ingest_event interface.
+
+### Alternatives Considered
+
+- Decode Planck inside maxwell-protocol. Rejected: that
+  crate is the native protocol and must not be assumed to
+  match Planck.
+- Keep the Planck codec in the Maxwell workspace. Rejected:
+  other consumers would depend on a market data platform
+  to talk to an exchange, and a Planck protocol change
+  could not land with its Rust half in one commit.
+- Bind Planck's C library. Rejected: it has no sockets,
+  and it would bring a C++ toolchain and unsafe code into
+  every consumer.
+- Implement the UpstreamDecoder trait for Planck. Rejected:
+  the trait turns one message into one event, and a Planck
+  message does not carry its own sequence number. The
+  sequence number is in the datagram header.
+
+### Rationale
+
+Neither maxwell-core nor planck-wire needs to know the
+other exists. A change to either vocabulary is confined
+to the adapter.
+
+A stateless translation can be tested completely on bytes,
+without sockets, before any live integration is attempted.
+
+### Consequences
+
+The workspace gains its first dependency fetched from
+another repository. planck-wire has no dependencies of
+its own, which keeps this within the intent of ADR-014.
+Cargo.lock pins the commit.
+
+Building Maxwell from a clean checkout now requires
+network access to the Planck repository.
+
+Prices cross unchanged, so a Maxwell instrument fed by
+Planck is denominated in Planck ticks.
+
+### Review Conditions
+
+- Planck adds a session identifier or snapshots to its feed.
+- A shared instrument master is introduced.
+- Planck's protocol version changes.
+
 ## 3. Adding a New Decision
 
 Each new ADR should include:
@@ -752,6 +823,8 @@ history.
 - Instrument partitioning.
 - Cross-partition publication ordering.
 - Complete remote recovery protocol.
+- Planck session identity across venue restarts.
+- Shared Planck and Maxwell instrument master.
 - Upstream snapshot installation.
 - Journal rotation and retention.
 - Persistent sparse indexes.

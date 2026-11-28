@@ -47,6 +47,11 @@ Important application test locations include:
     apps/maxwell-replay/tests/
     apps/maxwell-cli/tests/
 
+Planck interoperability is tested in two places:
+
+    crates/maxwell-planck/src/        translation, on bytes
+    apps/maxwell-server/tests/planck.rs   bytes to book
+
 Replay test categories include:
 
     journal.rs
@@ -92,6 +97,13 @@ Run a dedicated integration suite:
 cargo test -p maxwell-replay --test reconstruction
 ```
 
+Run the Planck interoperability tests:
+
+```bash
+cargo test -p maxwell-planck
+cargo test -p maxwell-server --test planck
+```
+
 Display test output:
 
 ```bash
@@ -112,6 +124,7 @@ cargo test -p maxwell-cli -- --nocapture
 | Gateway | Session and synchronization lifecycle |
 | Client | Consumer-side reconstruction |
 | Metrics | Counter, gauge, and histogram correctness |
+| Planck adapter | Field mapping, all-or-nothing datagrams, rejection |
 | Server | Integrated processing and lifecycle |
 | Simulator | Determinism, fault injection, accounting |
 | Replay | Persistence, integrity, timing, backpressure |
@@ -152,6 +165,28 @@ Verify:
 
 Cross-language binary golden vectors are required before
 claiming live Planck interoperability.
+
+Those vectors exist. They are the fixture files in the
+Planck repository under tests/fixtures/wire/, checked by
+Planck's C++ suite and by the planck-wire crate's tests.
+They are run from the Planck repository, not from this one.
+
+Maxwell's own Planck tests verify:
+
+- Each Planck message maps to the expected Maxwell event.
+- Sequence numbers, feed identity, instrument and exchange
+  timestamp are carried into every envelope.
+- A heartbeat yields no events and reports stream progress.
+- A datagram for another stream is rejected.
+- Sequence number zero is rejected.
+- Malformed bytes are rejected.
+- A rejected datagram leaves the output buffer unchanged.
+- The largest datagram fits the documented buffer capacity.
+- Planck datagrams rebuild a server book, including an
+  order removed by a full execution with no deletion.
+
+Live interoperability is still unclaimed. No test runs a
+Planck process against a Maxwell process.
 
 ## 8. Sequencing Tests
 

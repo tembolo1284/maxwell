@@ -13,6 +13,9 @@
 //! retransmission. Those remain the responsibility of the
 //! application and the recovery coordinator.
 //!
+//! The [`retransmit`] module encodes the request the
+//! application sends once the coordinator has found a gap.
+//!
 //! # Mapping
 //!
 //! | Planck                | Maxwell                         |
@@ -36,6 +39,7 @@
 
 pub mod adapter;
 pub mod error;
+pub mod retransmit;
 pub mod translate;
 
 /// The Planck wire protocol, re-exported so that users of the
@@ -44,6 +48,7 @@ pub use planck_wire;
 
 pub use adapter::{PacketSummary, PlanckAdapter};
 pub use error::AdapterError;
+pub use retransmit::{MAX_RETRANSMIT_COUNT, RETRANSMIT_REQUEST_SIZE, RetransmitRequest};
 pub use translate::{instrument_of, translate_event, translate_side};
 
 /// Largest Planck market data datagram.
