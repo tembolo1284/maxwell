@@ -23,8 +23,7 @@ jobs:
 
       - name: Install Rust
         run: |
-          rustup toolchain install stable --profile minimal --component rustfmt,clippy
-          rustup default stable
+          rustup toolchain install 1.97.0 --profile minimal --component rustfmt,clippy
           rustc --version
           cargo --version
 

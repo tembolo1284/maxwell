@@ -143,7 +143,7 @@ impl RecoveryBuffer {
         previous_length - self.len()
     }
 
-    #[must_use]
+    #[must_use = "iterators are lazy and do nothing unless consumed"]
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = &EventEnvelope> {
         self.events.values()
     }
