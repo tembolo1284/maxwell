@@ -37,3 +37,6 @@ pub mod snapshot;
 pub mod snapshot_install;
 pub mod state;
 pub mod upstream;
+
+#[cfg(test)]
+mod snapshot_install_tests;
