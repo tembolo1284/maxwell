@@ -34,5 +34,6 @@ pub mod recovery;
 pub mod runtime;
 pub mod server;
 pub mod snapshot;
+pub mod snapshot_install;
 pub mod state;
 pub mod upstream;
