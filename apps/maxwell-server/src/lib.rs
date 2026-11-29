@@ -31,6 +31,8 @@ pub mod pipeline;
 pub mod planck_recovery;
 pub mod planck_snapshot;
 pub mod recovery;
+pub mod recovery_worker;
+pub mod replay_reconcile;
 pub mod runtime;
 pub mod server;
 pub mod snapshot;
