@@ -10,12 +10,14 @@
 #![forbid(unsafe_code)]
 
 use std::env;
-use std::io;
+use std::fs::{self, OpenOptions};
+use std::io::{self, BufWriter, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use maxwell_core::{FeedId, MonotonicTimestamp, SessionId, StreamId};
+use maxwell_core::{FeedId, MonotonicTimestamp, SessionId, Side, StreamId};
 
 use maxwell_server::config::ServerConfig;
 use maxwell_server::error::{ServerError, ServerResult};
@@ -90,6 +92,7 @@ fn print_help() {
          \x20 run [OPTIONS]    Consume a native Maxwell UDP feed\n\
          \n\
          {RUN_USAGE}\n\
+         \x20 --book-export FILE             Write resting orders CSV after synchronized shutdown\n\
          \n\
          Downstream network sessions are not enabled.",
         env!("CARGO_PKG_VERSION"),
@@ -188,9 +191,87 @@ fn stop_flag() -> ServerResult<Arc<AtomicBool>> {
     Ok(flag)
 }
 
+/// Extracts the diagnostic option without changing the runtime option parser.
+fn run_arguments(
+    args: impl IntoIterator<Item = String>,
+) -> ServerResult<(RunOptions, Option<PathBuf>)> {
+    let mut args = args.into_iter();
+    let mut runtime_args = Vec::new();
+    let mut export = None;
+    while let Some(arg) = args.next() {
+        if arg == "--book-export" {
+            if export.is_some() {
+                return Err(ServerError::InvalidConfig("duplicate --book-export"));
+            }
+            let path = args
+                .next()
+                .filter(|value| !value.is_empty() && !value.starts_with("--"))
+                .ok_or(ServerError::InvalidConfig(
+                    "--book-export requires a file path",
+                ))?;
+            export = Some(PathBuf::from(path));
+        } else {
+            runtime_args.push(arg);
+        }
+    }
+    Ok((RunOptions::parse(runtime_args)?, export))
+}
+
+/// Exports the actual reconstructed order registries, not published events.
+fn export_book(server: &Server, path: &Path, expected: usize) -> ServerResult<()> {
+    let mut rows = Vec::new();
+    for book in server.pipeline().books().iter() {
+        for order in book.orders().iter() {
+            if order.quantity().is_zero() {
+                return Err(ServerError::InvariantViolation(
+                    "zero quantity in book export",
+                ));
+            }
+            rows.push((book.instrument_id().raw(), order.order_id().raw(), *order));
+        }
+    }
+    if rows.len() != expected {
+        return Err(ServerError::InvariantViolation(
+            "book export row count mismatch",
+        ));
+    }
+    rows.sort_unstable_by_key(|row| (row.0, row.1));
+
+    // Never overwrite an existing diagnostic artifact.
+    let file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    let result = (|| -> io::Result<()> {
+        let mut writer = BufWriter::new(file);
+        writeln!(
+            writer,
+            "instrument_id,order_id,side,price_ticks,remaining_quantity"
+        )?;
+        for (instrument, id, order) in &rows {
+            let side = match order.side() {
+                Side::Buy => "BUY",
+                Side::Sell => "SELL",
+            };
+            writeln!(
+                writer,
+                "{instrument},{id},{side},{},{}",
+                order.price().raw(),
+                order.quantity().raw()
+            )?;
+        }
+        writer.flush()?;
+        writer.get_ref().sync_all()?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let _ = fs::remove_file(path);
+        return Err(error.into());
+    }
+    println!("book export rows={} file={}", rows.len(), path.display());
+    Ok(())
+}
+
 /// Consumes a UDP feed until a stop condition holds.
 fn run_feed() -> ServerResult<()> {
-    let options = RunOptions::parse(env::args().skip(2))?;
+    let (options, book_export) = run_arguments(env::args().skip(2))?;
     let mut runtime = options.bind()?;
 
     runtime.stop_on(stop_flag()?);
@@ -231,6 +312,15 @@ fn run_feed() -> ServerResult<()> {
     println!("Instruments: {}", books.instrument_count());
     println!("Resting orders: {resting}");
     println!("Books consistent: {consistent}");
+
+    if let Some(path) = book_export {
+        if !summary.synchronized || !consistent || stats.datagrams == 0 {
+            return Err(ServerError::InvalidState(
+                "book export requires an observed, synchronized, consistent feed",
+            ));
+        }
+        export_book(runtime.server(), &path, resting)?;
+    }
 
     Ok(())
 }
