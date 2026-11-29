@@ -29,6 +29,7 @@ pub mod error;
 pub mod metrics;
 pub mod pipeline;
 pub mod planck_recovery;
+pub mod planck_snapshot;
 pub mod recovery;
 pub mod runtime;
 pub mod server;
