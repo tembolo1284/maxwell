@@ -145,8 +145,8 @@ dependencies = [
 
 [[package]]
 name = "planck-wire"
-version = "0.3.0"
-source = "git+https://github.com/tembolo1284/planck#f29fd5df5744d27f2debd0158df0233fb0e2e5c2"
+version = "0.4.0"
+source = "git+https://github.com/tembolo1284/planck#52579cecc8de26d82dddcb2ffdabf9393b6cc556"
 
 [[package]]
 name = "signal-hook"
