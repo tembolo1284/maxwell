@@ -772,6 +772,34 @@ impl RecoveryManager {
         Ok(())
     }
 
+    /// Commits an externally reconstructed, contiguous market checkpoint.
+    /// The owner must freeze normal ingestion and install the matching books
+    /// on the same thread before allowing any further processing.
+    pub fn commit_external_checkpoint(
+        &mut self,
+        next_expected: SequenceNumber,
+        now: MonotonicTimestamp,
+    ) -> RecoveryResult<()> {
+        if self.state != RecoveryState::AwaitingSnapshot {
+            return Err(RecoveryError::InvalidState);
+        }
+        let watermark = next_expected.previous().ok_or(RecoveryError::InvalidRequest)?;
+        if watermark < self.minimum_snapshot_watermark()
+            || self.highest_seen.is_some_and(|seen| watermark < seen)
+        {
+            return Err(RecoveryError::SnapshotTooOld);
+        }
+        self.observe_time(now)?;
+        let discarded = self.buffer.discard_through(watermark);
+        self.stats.record_discarded(discarded);
+        self.cursor.reset(next_expected);
+        self.required_watermark = watermark;
+        self.update_highest_seen(watermark);
+        self.stats.record_snapshot_installed();
+        self.mark_live();
+        Ok(())
+    }
+
     /// Advances timeout processing using the runtime's
     /// monotonic clock.
     ///
@@ -880,3 +908,53 @@ impl RecoveryManager {
         self.stats.reset();
     }
 }
+
+#[cfg(test)]
+mod external_checkpoint_tests {
+    use super::*;
+    use maxwell_core::{SessionId, StreamId};
+
+    fn manager() -> RecoveryManager {
+        let feed = FeedId::new(StreamId::new(1), SessionId::new(1));
+        let mut manager = RecoveryManager::new(feed, RecoveryConfig::default()).unwrap();
+        manager.initialize_live(SequenceNumber::new(21)).unwrap();
+        manager.start_snapshot(MonotonicTimestamp::new(10)).unwrap();
+        manager
+    }
+
+    #[test]
+    fn checkpoint_advances_cursor_and_cancels_request() {
+        let mut m = manager();
+        m.commit_external_checkpoint(SequenceNumber::new(42), MonotonicTimestamp::new(11)).unwrap();
+        assert_eq!(m.next_expected(), SequenceNumber::new(42));
+        assert!(m.is_publishable());
+        assert!(m.pending_request().is_none());
+        assert_eq!(m.stats().snapshots_installed, 1);
+        assert_eq!(m.stats().recoveries_completed, 1);
+    }
+
+    #[test]
+    fn stale_checkpoint_preserves_cursor() {
+        let mut m = manager();
+        assert_eq!(m.commit_external_checkpoint(SequenceNumber::new(20), MonotonicTimestamp::new(11)), Err(RecoveryError::SnapshotTooOld));
+        assert_eq!(m.next_expected(), SequenceNumber::new(21));
+        assert!(!m.is_publishable());
+        assert!(m.pending_request().is_some());
+    }
+
+    #[test]
+    fn live_checkpoint_is_rejected() {
+        let mut m = manager();
+        m.commit_external_checkpoint(SequenceNumber::new(42), MonotonicTimestamp::new(11)).unwrap();
+        assert_eq!(m.commit_external_checkpoint(SequenceNumber::new(43), MonotonicTimestamp::new(12)), Err(RecoveryError::InvalidState));
+    }
+
+    #[test]
+    fn regressed_clock_preserves_checkpoint_state() {
+        let mut m = manager();
+        assert_eq!(m.commit_external_checkpoint(SequenceNumber::new(42), MonotonicTimestamp::new(9)), Err(RecoveryError::ClockWentBackward));
+        assert_eq!(m.next_expected(), SequenceNumber::new(21));
+        assert!(!m.is_publishable());
+    }
+}
+

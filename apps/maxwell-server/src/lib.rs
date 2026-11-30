@@ -42,5 +42,10 @@ pub mod state;
 pub mod tcp_recovery_config;
 pub mod upstream;
 
+pub mod recovery_coordinator;
+
+#[cfg(test)]
+mod recovery_coordinator_tests;
+
 #[cfg(test)]
 mod snapshot_install_tests;

@@ -58,6 +58,7 @@ pub struct Server<D = MaxwellDecoder> {
 
     subscriptions: Vec<(SessionId, SubscriptionFilter<InstrumentId>)>,
 
+    tcp_recovery_active: bool,
     last_timestamp_ns: u64,
     shutdown_started_ns: Option<u64>,
 }
@@ -93,6 +94,7 @@ impl<D: UpstreamDecoder> Server<D> {
             pipeline,
             metrics,
             subscriptions,
+            tcp_recovery_active: false,
             last_timestamp_ns: 0,
             shutdown_started_ns: None,
         })
@@ -292,6 +294,73 @@ impl<D: UpstreamDecoder> Server<D> {
         self.refresh_metrics()
     }
 
+    /// Freeze normal upstream processing for an externally driven TCP attempt.
+    /// The owner must route all subsequent feed events and watermarks to the
+    /// returned coordinator until commit or abort.
+    pub fn begin_tcp_recovery(
+        &mut self,
+        config: crate::tcp_recovery_config::TcpRecoveryConfig,
+        stream_id: u16,
+        observed: u64,
+        now: MonotonicTimestamp,
+    ) -> ServerResult<crate::recovery_coordinator::RecoveryCoordinator> {
+        self.require_running()?;
+        if self.tcp_recovery_active || self.pipeline.has_pending_publication() {
+            return Err(ServerError::InvalidState("cannot begin TCP recovery"));
+        }
+        let minimum = self.recovery.next_expected().raw().saturating_sub(1);
+        let observed = observed.max(self.recovery.manager().highest_seen().map_or(0, |s| s.raw()));
+        let candidate = crate::recovery_coordinator::RecoveryCoordinator::new(
+            config, self.upstream.feed(), stream_id, minimum, observed,
+        )?;
+        self.advance_clock(now)?;
+        if let Err(error) = self.recovery.start_snapshot(now, &mut self.pipeline) {
+            self.fail();
+            return Err(error);
+        }
+        self.tcp_recovery_active = true;
+        if let Err(error) = self.refresh_metrics() {
+            self.fail();
+            return Err(error);
+        }
+        Ok(candidate)
+    }
+
+    /// Commit on the owner thread, with no intervening upstream processing.
+    pub fn commit_tcp_recovery(
+        &mut self,
+        candidate: crate::recovery_coordinator::RecoveryCoordinator,
+        now: MonotonicTimestamp,
+    ) -> ServerResult<()> {
+        self.require_running()?;
+        if !self.tcp_recovery_active {
+            return Err(ServerError::InvalidState("no active TCP recovery"));
+        }
+        self.advance_clock(now)?;
+        if let Err(error) = self.recovery.commit_tcp_recovery(candidate, now, &mut self.pipeline) {
+            self.fail();
+            return Err(error);
+        }
+        self.tcp_recovery_active = false;
+        if let Err(error) = self.metrics.record_recovery_outcome(RecoveryOutcome::Resynchronized)
+            .and_then(|()| self.refresh_metrics())
+        {
+            self.fail();
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Fail closed if the owner cannot complete the TCP attempt.
+    pub fn abort_tcp_recovery(&mut self) -> ServerResult<()> {
+        if !self.tcp_recovery_active {
+            return Err(ServerError::InvalidState("no active TCP recovery"));
+        }
+        self.tcp_recovery_active = false;
+        self.fail();
+        Ok(())
+    }
+
     // --------------------------------------------------------
     // Upstream processing
     // --------------------------------------------------------
@@ -326,6 +395,9 @@ impl<D: UpstreamDecoder> Server<D> {
         now: MonotonicTimestamp,
     ) -> ServerResult<RecoveryOutcome> {
         self.require_running()?;
+        if self.tcp_recovery_active {
+            return Err(ServerError::InvalidState("route upstream input to TCP recovery owner"));
+        }
         self.advance_clock(now)?;
 
         self.metrics.record_upstream_received()?;
@@ -376,6 +448,9 @@ impl<D: UpstreamDecoder> Server<D> {
     /// acknowledged.
     pub fn acknowledge_recovery_request(&mut self, request_id: RequestId) -> ServerResult<()> {
         self.require_running()?;
+        if self.tcp_recovery_active {
+            return Err(ServerError::InvalidState("route upstream input to TCP recovery owner"));
+        }
 
         self.recovery.acknowledge_request(request_id)
     }
@@ -391,6 +466,9 @@ impl<D: UpstreamDecoder> Server<D> {
         now: MonotonicTimestamp,
     ) -> ServerResult<()> {
         self.require_running()?;
+        if self.tcp_recovery_active {
+            return Err(ServerError::InvalidState("route upstream input to TCP recovery owner"));
+        }
         self.advance_clock(now)?;
 
         let feed = self.upstream.feed();
@@ -618,6 +696,7 @@ impl<D: UpstreamDecoder> Server<D> {
         self.metrics.record_service_iteration()?;
 
         if self.state == ServerState::Running
+            && !self.tcp_recovery_active
             && let Err(error) = self.recovery.poll(now, &mut self.pipeline)
         {
             self.fail();
@@ -719,3 +798,4 @@ impl<D: UpstreamDecoder> Server<D> {
         self.refresh_metrics()
     }
 }
+
