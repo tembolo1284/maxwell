@@ -31,6 +31,7 @@ pub mod pipeline;
 pub mod planck_recovery;
 pub mod planck_snapshot;
 pub mod recovery;
+pub mod recovery_buffer;
 pub mod recovery_worker;
 pub mod replay_reconcile;
 pub mod runtime;
@@ -38,6 +39,7 @@ pub mod server;
 pub mod snapshot;
 pub mod snapshot_install;
 pub mod state;
+pub mod tcp_recovery_config;
 pub mod upstream;
 
 #[cfg(test)]
