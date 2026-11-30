@@ -165,16 +165,22 @@ impl RecoveryCoordinator {
         pipeline: &mut Pipeline,
     ) -> ServerResult<()> {
         if pipeline.is_valid() || pipeline.has_pending_publication() {
-            return Err(ServerError::InvalidState("TCP recovery requires invalid pipeline"));
+            return Err(ServerError::InvalidState(
+                "TCP recovery requires invalid pipeline",
+            ));
         }
         let (books, next) = candidate.finish()?;
         if books.config() != pipeline.books().config()
             || books.instrument_count() != pipeline.books().instrument_count()
         {
-            return Err(ServerError::InvalidState("recovered market configuration mismatch"));
+            return Err(ServerError::InvalidState(
+                "recovered market configuration mismatch",
+            ));
         }
         for book in books.iter() {
-            let original = pipeline.books().book(book.instrument_id())
+            let original = pipeline
+                .books()
+                .book(book.instrument_id())
                 .ok_or(ServerError::InvalidState("unknown recovered instrument"))?;
             if book.feed() != self.feed() || book.instrument() != original.instrument() {
                 return Err(ServerError::InvalidState("recovered instrument mismatch"));
@@ -616,4 +622,3 @@ mod tests {
         );
     }
 }
-
