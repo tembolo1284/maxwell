@@ -44,6 +44,11 @@ pub mod upstream;
 
 pub mod recovery_coordinator;
 
+pub mod tcp_recovery_runtime;
+
+#[cfg(test)]
+mod tcp_recovery_runtime_tests;
+
 #[cfg(test)]
 mod recovery_coordinator_tests;
 

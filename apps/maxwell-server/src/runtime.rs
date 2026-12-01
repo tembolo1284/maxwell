@@ -55,8 +55,11 @@ use maxwell_transport::{
 use crate::config::ServerConfig;
 use crate::error::{ServerError, ServerResult};
 use crate::recovery::RecoveryOutcome;
+use crate::recovery_coordinator::RecoveryState as TcpRecoveryState;
 use crate::server::Server;
 use crate::state::ServerState;
+use crate::tcp_recovery_config::TcpRecoveryConfig;
+use crate::tcp_recovery_runtime::TcpRecoveryRuntime;
 
 // ============================================================
 // Defaults
@@ -337,6 +340,7 @@ pub struct RuntimeConfig {
     /// Planck feed has a separate retransmit port, so the
     /// address is required.
     pub retransmit: Option<SocketAddr>,
+    pub tcp_recovery: Option<TcpRecoveryConfig>,
 
     pub format: FeedFormat,
     pub feed: FeedId,
@@ -365,6 +369,7 @@ impl RuntimeConfig {
             listen,
             producer: None,
             retransmit: None,
+            tcp_recovery: None,
             format: FeedFormat::Native,
             feed,
             udp: UdpConfig::default(),
@@ -385,6 +390,14 @@ impl RuntimeConfig {
     /// a stream identifier above sixteen bits, or asked to
     /// stop on a final watermark.
     pub fn validate(&self) -> ServerResult<()> {
+        if let Some(config) = self.tcp_recovery {
+            if self.format != FeedFormat::Planck {
+                return Err(ServerError::InvalidConfig(
+                    "TCP recovery requires Planck feed",
+                ));
+            }
+            config.client()?;
+        }
         if self.format == FeedFormat::Planck {
             if self.retransmit.is_none() {
                 return Err(ServerError::InvalidConfig(
@@ -523,6 +536,7 @@ pub struct Runtime {
     control: [u8; CONTROL_SIZE],
     planck: Option<PlanckAdapter>,
     planck_events: Vec<EventEnvelope>,
+    tcp_attempt: Option<TcpRecoveryRuntime>,
     started: Instant,
     last_datagram: Option<Instant>,
     producer: Option<SocketAddr>,
@@ -596,6 +610,7 @@ impl Runtime {
             control: [0; CONTROL_SIZE],
             planck,
             planck_events,
+            tcp_attempt: None,
             started,
             last_datagram: None,
             producer: config.producer,
@@ -776,6 +791,16 @@ impl Runtime {
         source: SocketAddr,
         now: MonotonicTimestamp,
     ) -> ServerResult<bool> {
+        if let Some(attempt) = self.tcp_attempt.as_mut() {
+            let event = event.ok_or(ServerError::InvalidState(
+                "native event during TCP recovery",
+            ))?;
+            attempt.push_live(event)?;
+            self.producer = Some(source);
+            self.stats.events += 1;
+            self.stats.buffered += 1;
+            return Ok(true);
+        }
         let mut outcome = self.ingest(event, now);
 
         if matches!(outcome, Ok(RecoveryOutcome::InputBlocked)) {
@@ -858,8 +883,15 @@ impl Runtime {
             let next = summary.next_sequence.raw();
 
             if next > 1 {
-                self.server
-                    .observe_upstream_watermark(SequenceNumber::new(next - 1), now)?;
+                if let Some(attempt) = self.tcp_attempt.as_mut() {
+                    attempt.observe(next - 1)?;
+                } else {
+                    self.server
+                        .observe_upstream_watermark(SequenceNumber::new(next - 1), now)?;
+                    if self.config.tcp_recovery.is_some() {
+                        self.dispatch_recovery()?;
+                    }
+                }
             }
 
             return Ok(());
@@ -927,6 +959,9 @@ impl Runtime {
     /// A request that cannot be sent yet stays pending and is
     /// attempted again on the next step.
     fn dispatch_recovery(&mut self) -> ServerResult<()> {
+        if self.tcp_attempt.is_some() {
+            return Ok(());
+        }
         let Some(request) = self.server.recovery().pending_request() else {
             return Ok(());
         };
@@ -934,8 +969,23 @@ impl Runtime {
         let request = match request {
             RecoveryRequest::Retransmission(request) => request,
             RecoveryRequest::Snapshot(_) => {
-                // The datagram feed has no snapshot source.
-                return Err(ServerError::RecoveryUnavailable);
+                let config = self
+                    .config
+                    .tcp_recovery
+                    .ok_or(ServerError::RecoveryUnavailable)?;
+                let stream = u16::try_from(self.config.feed.stream_id.raw())
+                    .map_err(|_| ServerError::InvalidConfig("invalid TCP recovery stream"))?;
+                let now = self.now();
+                let coordinator = self.server.begin_tcp_recovery(config, stream, 0, now)?;
+                match TcpRecoveryRuntime::new(coordinator, config, Duration::from_secs(60)) {
+                    Ok(attempt) => self.tcp_attempt = Some(attempt),
+                    Err(error) => {
+                        let _ = self.server.abort_tcp_recovery();
+                        return Err(error);
+                    }
+                }
+                self.deferred_request = None;
+                return Ok(());
             }
         };
 
@@ -1047,13 +1097,39 @@ impl Runtime {
     /// Returns an error if the socket fails, the server enters
     /// its failed state, or recovery needs a snapshot.
     pub fn step(&mut self) -> ServerResult<Option<StopReason>> {
+        let result = self.step_inner();
+        if (result.is_err() || matches!(&result, Ok(Some(_))))
+            && let Some(attempt) = self.tcp_attempt.take()
+        {
+            attempt.abort();
+            let _ = self.server.abort_tcp_recovery();
+            return Err(ServerError::RecoveryUnavailable);
+        }
+        result
+    }
+
+    fn step_inner(&mut self) -> ServerResult<Option<StopReason>> {
         self.receive()?;
-
         let now = self.now();
-
         self.server.poll(now)?;
         self.dispatch_recovery()?;
-
+        if let Some(attempt) = self.tcp_attempt.as_mut()
+            && attempt.poll(self.server.pipeline().books())? == TcpRecoveryState::Ready
+        {
+            let attempt = self
+                .tcp_attempt
+                .take()
+                .ok_or(ServerError::InvariantViolation("missing TCP attempt"))?;
+            let candidate = match attempt.into_ready() {
+                Ok(candidate) => candidate,
+                Err(error) => {
+                    let _ = self.server.abort_tcp_recovery();
+                    return Err(error);
+                }
+            };
+            self.server.commit_tcp_recovery(candidate, self.now())?;
+            self.stats.resynchronizations += 1;
+        }
         Ok(self.stop_reason())
     }
 
@@ -1157,6 +1233,7 @@ impl RunOptions {
         let mut listen: Option<SocketAddr> = None;
         let mut producer = None;
         let mut retransmit = None;
+        let mut tcp_recovery = None;
         let mut format = FeedFormat::Native;
         let mut stream_id: Option<u32> = None;
         let mut session_id = 1u64;
@@ -1181,6 +1258,12 @@ impl RunOptions {
                 "--producer" => producer = Some(value(args, "invalid --producer address")?),
                 "--retransmit" => {
                     retransmit = Some(value(args, "invalid --retransmit address")?);
+                }
+                "--tcp-recovery" => {
+                    tcp_recovery = Some(TcpRecoveryConfig::new(value(
+                        args,
+                        "invalid --tcp-recovery address",
+                    )?));
                 }
                 "--feed" => {
                     format = match args.next().as_deref() {
@@ -1298,6 +1381,7 @@ impl RunOptions {
         runtime.format = format;
         runtime.producer = producer;
         runtime.retransmit = retransmit;
+        runtime.tcp_recovery = tcp_recovery;
         runtime.exit_on_final = exit_on_final;
         runtime.idle_timeout = idle_timeout;
         runtime.status_interval = status_interval;
@@ -1357,6 +1441,7 @@ Feed:
                                   Default: learned from the feed.
   --retransmit <ADDR>             Where retransmission requests are sent.
                                   Default: the producer. Required for planck.
+  --tcp-recovery <ADDR>           Optional Planck TCP snapshot/replay endpoint.
   --stream-id <N>                 Feed stream identifier.
                                   Default: 1, or 0 for planck (the shard)
   --session-id <N>                Feed session identifier. Default: 1
@@ -1688,6 +1773,34 @@ mod tests {
         );
 
         assert_eq!(options.planck_market, PlanckMarketSpec::default());
+    }
+
+    #[test]
+    fn parses_tcp_recovery_endpoint() {
+        let options = parse(&[
+            "--listen",
+            "127.0.0.1:9100",
+            "--feed",
+            "planck",
+            "--retransmit",
+            "127.0.0.1:30000",
+            "--tcp-recovery",
+            "127.0.0.1:30002",
+        ])
+        .unwrap();
+        assert_eq!(
+            options.runtime.tcp_recovery.unwrap().address,
+            "127.0.0.1:30002".parse().unwrap()
+        );
+        assert!(
+            parse(&[
+                "--listen",
+                "127.0.0.1:9100",
+                "--tcp-recovery",
+                "127.0.0.1:30002"
+            ])
+            .is_err()
+        );
     }
 
     #[test]
