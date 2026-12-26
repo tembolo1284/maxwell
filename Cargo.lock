@@ -125,6 +125,7 @@ name = "maxwell-replay"
 version = "0.1.0"
 dependencies = [
  "maxwell-book",
+ "maxwell-coinbase",
  "maxwell-core",
  "maxwell-protocol",
  "maxwell-server",

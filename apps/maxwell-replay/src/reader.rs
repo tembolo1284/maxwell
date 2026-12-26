@@ -262,7 +262,7 @@ impl JournalReader {
     }
 }
 
-fn read_until_full(input: &mut impl Read, buffer: &mut [u8]) -> io::Result<usize> {
+pub(crate) fn read_until_full(input: &mut impl Read, buffer: &mut [u8]) -> io::Result<usize> {
     let mut total = 0;
 
     while total < buffer.len() {

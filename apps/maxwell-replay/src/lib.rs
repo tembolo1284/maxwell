@@ -31,6 +31,7 @@
 //! bounded sparse indexing, and bounded replay processing steps.
 
 pub mod clock;
+pub mod coinbase;
 pub mod config;
 pub mod error;
 pub mod filter;

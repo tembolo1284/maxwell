@@ -58,6 +58,14 @@ impl BtcUsd {
         }
     }
 
+    /// All resting levels in ascending price order. An unavailable book yields no levels.
+    pub fn levels(&self, side: Side) -> impl DoubleEndedIterator<Item = (Price, Quantity)> + '_ {
+        self.depth
+            .iter()
+            .flat_map(move |d| &d.sides[side.as_index()])
+            .map(|(&p, &q)| (p, q))
+    }
+
     /// None before the snapshot, on an empty side or after any error.
     pub fn best(&self, side: Side) -> Option<(Price, Quantity)> {
         let levels = &self.depth.as_ref()?.sides[side.as_index()];

@@ -6,6 +6,7 @@ license.workspace = true
 description = "Persistent market data journaling and deterministic replay for Maxwell"
 
 [dependencies]
+maxwell-coinbase = { path = "../../crates/maxwell-coinbase" }
 maxwell-core = { path = "../../crates/maxwell-core" }
 maxwell-protocol = { path = "../../crates/maxwell-protocol" }
 

@@ -409,9 +409,30 @@ session and snapshot. One side may be empty.
 
 Offline limits are 16 MiB per message, 200,000 changes per message and
 100,000 levels per side. The sparse book allocates. It never synthesizes
-orders for the L3 server. Live transport, journals and Dirac remain open.
+orders for the L3 server. Live transport and Dirac remain open.
+The coinbase module in maxwell-replay handles offline BTC-USD journals.
 
 Run cargo test --locked -p maxwell-coinbase to exercise synthetic data.
+
+### Offline journal v1
+
+The .mxl2 format stores one BTC-USD session. The 28-byte header holds
+MXCBL2, version byte 1, offline byte 0, stream u32, session u64 and
+recording ID u64. Integers are little endian. Each record has a u32
+length, u64 receive time in ns, the original JSON bytes and a cumulative
+CRC32C. Checksums cover the header and records, excluding stored CRCs.
+Each JSON message carries its own sequence and exchange time.
+
+A zero length starts the mandatory seal. It holds the u64 frame count,
+u64 last sequence and a final CRC32C. Extend the running checksum with
+the first 20 seal bytes and the reconstructed bids then asks, best first.
+Each side contributes its u64 count followed by i64 cents and u64
+satoshis per level. The depth bytes enter the checksum only.
+
+Record a finite offline input to a new file. Success flushes and syncs
+the file. Directory durability and crash recovery of unfinished files
+are outside this format. Replay requires the expected header, a valid
+seal and exact EOF. Native .mxj commands remain unchanged.
 
 ## 13. maxwell-server
 
@@ -527,6 +548,7 @@ and playback.
 | filter | Record selection |
 | replay | Playback orchestration |
 | recorder | Recording lifecycle |
+| coinbase | Offline BTC-USD L2 recording and full-depth replay (.mxl2) |
 | stats | Recording and replay statistics |
 
 ### Capabilities
