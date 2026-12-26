@@ -38,6 +38,7 @@ See [Architecture](docs/architecture.md) for the complete system design.
 - Deterministic order book reconstruction.
 - Subscription filtering and bounded publication queues.
 - Downstream session management and client synchronization.
+- Offline BTC-USD Level 2 reconstruction from Coinbase JSON fixtures.
 - Seeded market simulation with configurable delivery faults.
 - Checksummed binary journals and historical replay.
 - Sparse journal indexing, seeking, filtering, and playback pacing.
@@ -56,8 +57,8 @@ See [Architecture](docs/architecture.md) for the complete system design.
 
 ## Workspace
 
-The workspace contains ten foundational library crates, one
-interoperability adapter and four applications.
+The workspace contains ten foundational library crates, two
+interoperability adapters and four applications.
 
 | Application | Responsibility |
 |-------------|----------------|

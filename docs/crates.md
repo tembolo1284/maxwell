@@ -7,7 +7,7 @@ boundaries, and principal invariants of each Maxwell
 workspace package.
 
 The workspace contains ten foundational library crates,
-one interoperability adapter and four applications.
+two interoperability adapters and four applications.
 
 Public Rust interfaces and Cargo manifests remain the
 authoritative references for exact signatures and
@@ -28,6 +28,7 @@ compile-time dependencies.
 | maxwell-client | crates/maxwell-client | Consumer market state |
 | maxwell-metrics | crates/maxwell-metrics | Instrumentation |
 | maxwell-planck | crates/maxwell-planck | Planck feed translation |
+| maxwell-coinbase | crates/maxwell-coinbase | Offline BTC-USD L2 |
 | maxwell-server | apps/maxwell-server | Integrated server |
 | maxwell-simulator | apps/maxwell-simulator | Synthetic market generation |
 | maxwell-replay | apps/maxwell-replay | Recording and replay |
@@ -396,6 +397,21 @@ The adapter translates bytes it is given. It opens no socket.
 Receiving the live Planck feed, requesting retransmission
 in Planck's format, and choosing a session identifier when
 a venue restarts remain future work.
+
+## 12B. maxwell-coinbase
+
+Give BtcUsd one FeedId per session and pass complete l2_data messages
+to ingest. Route control traffic separately. The first message must be
+a snapshot. Each following message advances the sequence once, even
+when it updates multiple levels. Prices use cents and sizes use satoshis.
+Zero removes a level. Any failure retires the book and requires a new
+session and snapshot. One side may be empty.
+
+Offline limits are 16 MiB per message, 200,000 changes per message and
+100,000 levels per side. The sparse book allocates. It never synthesizes
+orders for the L3 server. Live transport, journals and Dirac remain open.
+
+Run cargo test --locked -p maxwell-coinbase to exercise synthetic data.
 
 ## 13. maxwell-server
 
