@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Offline Coinbase Advanced Trade L2. One BTC-USD subscription per instance.
+//! Coinbase Advanced Trade L2. One BTC-USD subscription per instance.
 
 use maxwell_core::{
     ExchangeTimestamp, FeedId, Price, PriceLevelUpdated, Quantity, SequenceNumber, Side,
@@ -42,11 +42,14 @@ pub struct Frame {
 #[derive(Default)]
 struct Depth {
     sides: [BTreeMap<Price, Quantity>; 2],
+    snapshot: bool,
+    ack: bool,
     cursor: Option<SequenceTracker>,
 }
 
 pub struct BtcUsd {
     feed: FeedId,
+    public: bool,
     depth: Option<Depth>,
 }
 
@@ -54,8 +57,21 @@ impl BtcUsd {
     pub fn new(feed: FeedId) -> Self {
         Self {
             feed,
+            public: false,
             depth: Some(Depth::default()),
         }
+    }
+
+    /// One public level2 subscription with a sequenced acknowledgement.
+    pub fn public(feed: FeedId) -> Self {
+        Self {
+            public: true,
+            ..Self::new(feed)
+        }
+    }
+
+    pub fn acknowledged(&self) -> bool {
+        self.depth.as_ref().is_some_and(|d| d.ack)
     }
 
     /// All resting levels in ascending price order. An unavailable book yields no levels.
@@ -76,13 +92,27 @@ impl BtcUsd {
         Some((price, size))
     }
 
-    /// Supply only complete l2_data messages. An error drops the entire book.
+    /// Public mode also accepts one acknowledgement with no changes. An error drops the entire book.
     /// Start a fresh instance and session with a new snapshot to recover.
     pub fn ingest(&mut self, raw: &[u8]) -> Result<Frame, Error> {
         let mut depth = self.depth.take().ok_or(Error::Closed)?;
-        let frame = wire::decode(self.feed, raw)?;
-        if frame.snapshot != depth.cursor.is_none() {
-            return Err(Error::Snapshot);
+        let frame = match wire::decode(self.feed, raw) {
+            Err(Error::Schema) if self.public && !depth.ack && raw.len() <= 4096 => {
+                let ack = wire::ack(self.feed, raw)?;
+                depth.ack = true;
+                ack
+            }
+            result => {
+                let data = result?;
+                if data.snapshot == depth.snapshot {
+                    return Err(Error::Snapshot);
+                }
+                depth.snapshot = true;
+                data
+            }
+        };
+        if self.public && depth.cursor.is_none() && frame.sequence.raw() != 0 {
+            return Err(Error::Stream);
         }
         let cursor = depth
             .cursor

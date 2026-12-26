@@ -60,14 +60,15 @@ results.
 | maxwell-client | Implemented |
 | maxwell-metrics | Implemented |
 | maxwell-planck | Implemented, translation only |
-| maxwell-coinbase | Offline BTC-USD L2 only |
+| maxwell-coinbase | BTC-USD L2 and subscription sequencing |
+| maxwell-coinbase-feed | Public sample only. Reconnect and stale detection pending. |
 | maxwell-server | Implemented |
 | maxwell-simulator | Implemented |
 | maxwell-replay | Implemented |
 | maxwell-cli | Implemented |
 
 The workspace contains ten foundational libraries, two
-interoperability adapters and four applications.
+interoperability adapters and five applications.
 
 Production networking and cloud deployment remain
 future integration workstreams.

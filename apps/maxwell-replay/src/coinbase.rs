@@ -1,5 +1,5 @@
-//! Offline BTC-USD Level 2 journals. One intact WebSocket message per record.
-//! A complete journal starts with a snapshot and ends with a mandatory seal.
+//! BTC-USD Level 2 journals. One intact WebSocket message per record.
+//! Public samples also retain the sequenced subscription acknowledgement.
 
 use crate::config::MAX_PAYLOAD_BYTES;
 use crate::format::{Crc32c, read_u32, read_u64};
@@ -28,7 +28,15 @@ pub struct Snapshot {
     pub asks: Vec<(Price, Quantity)>,
 }
 
+const SAMPLE: u64 = 64;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Offline = 0,
+    Public = 1,
+}
+
 struct State {
+    public: bool,
     book: BtcUsd,
     crc: Crc32c,
     offset: u64,
@@ -40,7 +48,12 @@ impl State {
         let mut crc = Crc32c::new();
         crc.update(header);
         Self {
-            book: BtcUsd::new(journal.feed),
+            public: header[7] == 1,
+            book: if header[7] == 1 {
+                BtcUsd::public(journal.feed)
+            } else {
+                BtcUsd::new(journal.feed)
+            },
             crc,
             offset: header.len() as u64,
             snapshot: Snapshot {
@@ -57,6 +70,14 @@ impl State {
 
     fn apply(&mut self, ns: u64, raw: &[u8]) -> Result<()> {
         let s = &mut self.snapshot;
+        if self.public
+            && (s.frames >= SAMPLE || self.offset + 16 + raw.len() as u64 + 24 > 32 << 20)
+        {
+            return Err(Error::InvalidRecord {
+                offset: self.offset,
+                reason: "public sample limit",
+            });
+        }
         if ns < s.receive_ns {
             return Err(Error::TimestampRegression {
                 previous: s.receive_ns,
@@ -89,6 +110,12 @@ impl State {
 
     fn finish(mut self) -> Result<(Snapshot, [u8; 24])> {
         let mut s = self.snapshot;
+        if self.public && (s.frames != SAMPLE || !self.book.acknowledged()) {
+            return Err(Error::InvalidRecord {
+                offset: self.offset,
+                reason: "incomplete public sample",
+            });
+        }
         if s.frames == 0 {
             return Err(Error::InvalidRecord {
                 offset: self.offset,
@@ -131,8 +158,26 @@ impl Journal {
         path: impl AsRef<Path>,
         frames: impl IntoIterator<Item = (u64, T)>,
     ) -> Result<Snapshot> {
+        Self::save(path, |out| self.encode(out, frames))
+    }
+
+    /// Exactly 64 original messages. A transport error prevents sealing.
+    pub fn record_public<T: AsRef<[u8]>>(
+        self,
+        path: impl AsRef<Path>,
+        mut next: impl FnMut() -> std::io::Result<(u64, T)>,
+    ) -> Result<Snapshot> {
+        Self::save(path, |out| {
+            self.write_frames(Source::Public, out, (0..SAMPLE).map(|_| next()))
+        })
+    }
+
+    fn save(
+        path: impl AsRef<Path>,
+        write: impl FnOnce(&mut BufWriter<File>) -> Result<Snapshot>,
+    ) -> Result<Snapshot> {
         let mut out = BufWriter::new(File::create_new(path)?);
-        let snapshot = self.encode(&mut out, frames)?;
+        let snapshot = write(&mut out)?;
         out.flush()?;
         out.get_ref().sync_all()?;
         Ok(snapshot)
@@ -140,13 +185,24 @@ impl Journal {
 
     fn encode<T: AsRef<[u8]>>(
         self,
-        mut out: impl Write,
+        out: impl Write,
         frames: impl IntoIterator<Item = (u64, T)>,
     ) -> Result<Snapshot> {
-        let header = self.header();
+        self.write_frames(Source::Offline, out, frames.into_iter().map(Ok))
+    }
+
+    fn write_frames<T: AsRef<[u8]>>(
+        self,
+        source: Source,
+        mut out: impl Write,
+        frames: impl Iterator<Item = std::io::Result<(u64, T)>>,
+    ) -> Result<Snapshot> {
+        let mut header = self.header();
+        header[7] = source as u8;
         out.write_all(&header)?;
         let mut state = State::new(self, &header);
-        for (ns, bytes) in frames {
+        for item in frames {
+            let (ns, bytes) = item?;
             let raw = bytes.as_ref();
             check_len(raw.len())?;
             state.apply(ns, raw)?;
@@ -168,7 +224,15 @@ impl Journal {
         self.decode(BufReader::new(File::open(path)?))
     }
 
-    fn decode(self, mut input: impl Read) -> Result<Snapshot> {
+    pub fn replay_public(self, path: impl AsRef<Path>) -> Result<Snapshot> {
+        self.read_frames(Source::Public, BufReader::new(File::open(path)?))
+    }
+
+    fn decode(self, input: impl Read) -> Result<Snapshot> {
+        self.read_frames(Source::Offline, input)
+    }
+
+    fn read_frames(self, source: Source, mut input: impl Read) -> Result<Snapshot> {
         let mut header = [0u8; 28];
         let actual = crate::reader::read_until_full(&mut input, &mut header)?;
         if actual != header.len() {
@@ -177,7 +241,9 @@ impl Journal {
                 actual,
             });
         }
-        if header != self.header() {
+        let mut expected = self.header();
+        expected[7] = source as u8;
+        if header != expected {
             return Err(Error::InvalidHeader {
                 reason: "L2 format or identity mismatch",
             });

@@ -1,0 +1,117 @@
+#![forbid(unsafe_code)]
+use maxwell_core::{FeedId, ReceiveTimestamp, SessionId, StreamId};
+use maxwell_replay::coinbase::{Journal, Snapshot};
+use std::{
+    io::{self, BufRead, Read, Write},
+    net::TcpStream,
+    time::{Duration, Instant},
+};
+use tungstenite::{Message, client_tls_with_config, protocol::WebSocketConfig};
+
+const HOST: &str = "advanced-trade-ws.coinbase.com:443";
+const SUB: &str = r#"{"type":"subscribe","channel":"level2","product_ids":["BTC-USD"]}"#;
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+fn connect() -> Result<TcpStream> {
+    let proxy = std::env::var("WSS_PROXY").ok();
+    let addr = match proxy.as_deref() {
+        None | Some("") => HOST,
+        Some(p) => p
+            .strip_prefix("http://")
+            .map(|s| s.trim_end_matches('/'))
+            .filter(|s| !s.contains(['@', '/', '?', '#']))
+            .ok_or("expected http://host:port proxy")?,
+    };
+    let mut s = TcpStream::connect(addr)?;
+    let timeout = Some(Duration::from_secs(8));
+    s.set_read_timeout(timeout)?;
+    s.set_write_timeout(timeout)?;
+    if addr != HOST {
+        write!(s, "CONNECT {HOST} HTTP/1.1\r\nHost: {HOST}\r\n\r\n")?;
+        let mut input = io::BufReader::new(&s).take(8192);
+        let mut line = String::new();
+        input.read_line(&mut line)?;
+        if !line.starts_with("HTTP/1.1 200 ") && !line.starts_with("HTTP/1.0 200 ") {
+            return Err("proxy refused tunnel".into());
+        }
+        loop {
+            line.clear();
+            if input.read_line(&mut line)? == 0 {
+                return Err("incomplete proxy response".into());
+            }
+            if line == "\r\n" {
+                break;
+            }
+        }
+    }
+    Ok(s)
+}
+
+fn capture(j: Journal, path: &str) -> Result<Snapshot> {
+    let start = Instant::now();
+    let config = WebSocketConfig::default()
+        .max_frame_size(Some(16 << 20))
+        .max_message_size(Some(16 << 20));
+    let (mut ws, _) = client_tls_with_config(
+        "wss://advanced-trade-ws.coinbase.com/",
+        connect()?,
+        Some(config),
+        None,
+    )
+    .map_err(|e| format!("WebSocket handshake failed {e}"))?;
+    ws.send(Message::Text(SUB.into()))?;
+    let snapshot = j.record_public(path, || {
+        loop {
+            let m = ws.read().map_err(io::Error::other)?;
+            let t = ReceiveTimestamp::now().map_err(io::Error::other)?.raw();
+            if start.elapsed() > Duration::from_secs(30) {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            match m {
+                Message::Text(text) => return Ok((t, text)),
+                Message::Ping(_) => ws.flush().map_err(io::Error::other)?,
+                Message::Pong(_) => (),
+                _ => return Err(io::Error::other("expected public text message")),
+            }
+        }
+    })?;
+    let _ = ws.close(None);
+    Ok(snapshot)
+}
+
+fn main() -> Result<()> {
+    let args: Vec<_> = std::env::args().collect();
+    let [_, mode, id, path] = &args[..] else {
+        return Err("expected capture|replay ID FILE".into());
+    };
+    let id: u64 = id.parse()?;
+    let j = Journal {
+        feed: FeedId::new(StreamId::new(8), SessionId::new(id)),
+        recording_id: id,
+    };
+    let s = match mode.as_str() {
+        "capture" => capture(j, path)?,
+        "replay" => j.replay_public(path)?,
+        _ => return Err("expected capture|replay ID FILE".into()),
+    };
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    writeln!(
+        out,
+        "PUBLIC BTC-USD id={id} frames={} sequence={} receive_ns={} exchange_ns={} bids={} asks={} best_bid={:?} best_ask={:?}",
+        s.frames,
+        s.sequence,
+        s.receive_ns,
+        s.exchange_ns,
+        s.bids.len(),
+        s.asks.len(),
+        s.bids.first(),
+        s.asks.first()
+    )?;
+    for (side, levels) in [("bid", s.bids), ("ask", s.asks)] {
+        for (p, q) in levels {
+            writeln!(out, "{side} {} {}", p.raw(), q.raw())?;
+        }
+    }
+    out.flush()?;
+    Ok(())
+}

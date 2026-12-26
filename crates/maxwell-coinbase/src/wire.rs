@@ -128,3 +128,45 @@ pub(super) fn decode(feed: FeedId, raw: &[u8]) -> Result<Frame, Error> {
         changes,
     })
 }
+
+pub(super) fn ack(feed: FeedId, raw: &[u8]) -> Result<Frame, Error> {
+    type Extra = std::collections::BTreeMap<String, serde::de::IgnoredAny>;
+    #[derive(Deserialize)]
+    struct Ack {
+        channel: String,
+        timestamp: String,
+        sequence_num: u64,
+        events: [Event; 1],
+        #[serde(flatten)]
+        extra: Extra,
+    }
+    #[derive(Deserialize)]
+    struct Event {
+        subscriptions: Channels,
+        #[serde(flatten)]
+        extra: Extra,
+    }
+    #[derive(Deserialize)]
+    struct Channels {
+        level2: [String; 1],
+        #[serde(flatten)]
+        extra: Extra,
+    }
+    let a: Ack = serde_json::from_slice(raw).map_err(|_| Error::Schema)?;
+    let [e] = a.events;
+    if a.channel != "subscriptions"
+        || e.subscriptions.level2[0] != "BTC-USD"
+        || !a.extra.is_empty()
+        || !e.extra.is_empty()
+        || !e.subscriptions.extra.is_empty()
+    {
+        return Err(Error::Stream);
+    }
+    Ok(Frame {
+        feed,
+        sequence: SequenceNumber::new(a.sequence_num),
+        timestamp: time(&a.timestamp)?,
+        snapshot: false,
+        changes: Vec::new(),
+    })
+}

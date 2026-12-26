@@ -7,7 +7,7 @@ boundaries, and principal invariants of each Maxwell
 workspace package.
 
 The workspace contains ten foundational library crates,
-two interoperability adapters and four applications.
+two interoperability adapters and five applications.
 
 Public Rust interfaces and Cargo manifests remain the
 authoritative references for exact signatures and
@@ -28,7 +28,8 @@ compile-time dependencies.
 | maxwell-client | crates/maxwell-client | Consumer market state |
 | maxwell-metrics | crates/maxwell-metrics | Instrumentation |
 | maxwell-planck | crates/maxwell-planck | Planck feed translation |
-| maxwell-coinbase | crates/maxwell-coinbase | Offline BTC-USD L2 |
+| maxwell-coinbase | crates/maxwell-coinbase | BTC-USD L2 |
+| maxwell-coinbase-feed | apps/maxwell-coinbase-feed | Public capture and replay |
 | maxwell-server | apps/maxwell-server | Integrated server |
 | maxwell-simulator | apps/maxwell-simulator | Synthetic market generation |
 | maxwell-replay | apps/maxwell-replay | Recording and replay |
@@ -400,17 +401,17 @@ a venue restarts remain future work.
 
 ## 12B. maxwell-coinbase
 
-Give BtcUsd one FeedId per session and pass complete l2_data messages
+In offline mode give BtcUsd one FeedId per session and pass complete l2_data messages
 to ingest. Route control traffic separately. The first message must be
 a snapshot. Each following message advances the sequence once, even
 when it updates multiple levels. Prices use cents and sizes use satoshis.
 Zero removes a level. Any failure retires the book and requires a new
 session and snapshot. One side may be empty.
 
-Offline limits are 16 MiB per message, 200,000 changes per message and
+Decoder limits are 16 MiB per message, 200,000 changes per message and
 100,000 levels per side. The sparse book allocates. It never synthesizes
-orders for the L3 server. Live transport and Dirac remain open.
-The coinbase module in maxwell-replay handles offline BTC-USD journals.
+orders for the L3 server. Continuous transport and Dirac remain open.
+The coinbase module in maxwell-replay handles offline and public BTC-USD journals.
 
 Run cargo test --locked -p maxwell-coinbase to exercise synthetic data.
 
@@ -433,6 +434,28 @@ Record a finite offline input to a new file. Success flushes and syncs
 the file. Directory durability and crash recovery of unfinished files
 are outside this format. Replay requires the expected header, a valid
 seal and exact EOF. Native .mxj commands remain unchanged.
+
+## 12C. maxwell-coinbase-feed
+
+Use cargo run --locked -p maxwell-coinbase-feed -- capture ID FILE
+with a fresh decimal u64 ID and a new path. Replace capture with replay
+for offline verification. ID identifies both recording and session on
+stream 8. Output includes every resting level in cents and satoshis.
+
+One public Advanced Trade level2 BTC-USD subscription, no keys or orders.
+The public v1 profile sets header byte at offset 7 to 1. It requires
+64 contiguous messages from sequence zero, including one subscriptions
+acknowledgement, one snapshot before all updates and 62 updates. The
+acknowledgement advances the cursor without mutating depth. Receive time
+is sampled in userspace after each complete WebSocket message.
+A profile byte identifies the format and does not authenticate origin.
+
+The journal limit is 32 MiB including the seal. Socket I/O timeout is
+8 seconds and messages arriving after 30 seconds are rejected. Use an
+external deadline for DNS and connection setup. Optional WSS_PROXY
+supports an HTTP CONNECT proxy at http://host:port without credentials.
+On failure retain the file for diagnosis and retry with a fresh ID and path.
+No automatic reconnect, downstream publication or trading integration.
 
 ## 13. maxwell-server
 
@@ -548,7 +571,7 @@ and playback.
 | filter | Record selection |
 | replay | Playback orchestration |
 | recorder | Recording lifecycle |
-| coinbase | Offline BTC-USD L2 recording and full-depth replay (.mxl2) |
+| coinbase | BTC-USD L2 recording and full-depth replay (.mxl2) |
 | stats | Recording and replay statistics |
 
 ### Capabilities

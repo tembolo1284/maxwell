@@ -166,3 +166,135 @@ fn short_write_fails_without_a_replayable_book() {
     assert_eq!(err.io_kind(), Some(std::io::ErrorKind::WriteZero));
     assert!(J.decode(&buf[..]).is_err());
 }
+
+const ACK: &str = r#"{"channel":"subscriptions","timestamp":"2026-12-26T12:00:00Z","sequence_num":1,"events":[{"subscriptions":{"level2":["BTC-USD"]}}]}"#;
+
+fn row(n: u64, kind: usize) -> String {
+    let line = DATA.lines().nth(kind).unwrap();
+    line.replace(
+        &format!("\"sequence_num\":{}", 40 + kind),
+        &format!("\"sequence_num\":{n}"),
+    )
+}
+
+fn sample() -> Vec<String> {
+    let mut v = vec![row(0, 0), ACK.into()];
+    v.extend((2..SAMPLE).map(|n| row(n, 1)));
+    v
+}
+
+#[test]
+fn sequenced_ack_changes_no_levels() {
+    let mut b = BtcUsd::public(J.feed);
+    b.ingest(row(0, 0).as_bytes()).unwrap();
+    let before = b.best(Side::Buy);
+    let ack = b.ingest(ACK.as_bytes()).unwrap();
+    assert!(ack.changes.is_empty() && b.acknowledged());
+    assert_eq!(before, b.best(Side::Buy));
+    b.ingest(row(2, 1).as_bytes()).unwrap();
+    assert_ne!(before, b.best(Side::Buy));
+    assert!(BtcUsd::new(J.feed).ingest(ACK.as_bytes()).is_err());
+}
+
+#[test]
+fn public_round_trip_in_both_startup_orders() {
+    for first in [false, true] {
+        let mut v = sample();
+        if first {
+            v[0] = ACK.replace(":1,", ":0,");
+            v[1] = row(1, 0);
+        }
+        let mut bytes = vec![];
+        let book = J
+            .write_frames(Source::Public, &mut bytes, (0..).zip(v).map(Ok))
+            .unwrap();
+        assert_eq!((book.frames, book.sequence), (64, 63));
+        assert_eq!(J.read_frames(Source::Public, &bytes[..]).unwrap(), book);
+        assert!(J.decode(&bytes[..]).is_err());
+        assert!(J.read_frames(Source::Public, &fixture().0[..]).is_err());
+        bytes[40] ^= 1;
+        assert!(
+            J.read_frames(Source::Public, &bytes[..])
+                .unwrap_err()
+                .is_corruption()
+        );
+    }
+}
+
+#[test]
+fn reject_bad_control_or_sequence_and_retire_depth() {
+    for bad in [
+        ACK.replace("BTC-USD", "ETH-USD"),
+        ACK.replace("level2", "ticker"),
+        ACK.replace(":1,", ":2,"),
+        ACK.replace("\"BTC-USD\"", "\"BTC-USD\",\"ETH-USD\""),
+        ACK.replace("subscriptions", "heartbeats"),
+        row(2, 1),
+        row(1, 0),
+    ] {
+        let mut b = BtcUsd::public(J.feed);
+        b.ingest(row(0, 0).as_bytes()).unwrap();
+        assert!(b.ingest(bad.as_bytes()).is_err());
+        assert!(b.best(Side::Buy).is_none());
+        assert!(b.ingest(ACK.as_bytes()).is_err());
+    }
+}
+
+#[test]
+fn reject_wrong_start_missing_or_duplicate_ack_and_wrong_counts() {
+    for (i, line) in [
+        (0, row(1, 0)),
+        (0, row(0, 1)),
+        (1, row(1, 1)),
+        (2, ACK.replace(":1,", ":2,")),
+    ] {
+        let mut v = sample();
+        v[i] = line;
+        assert!(
+            J.write_frames(Source::Public, Vec::new(), (0..).zip(v).map(Ok))
+                .is_err()
+        );
+    }
+    for n in [63, 65] {
+        let mut v = sample();
+        v.push(row(64, 1));
+        assert!(
+            J.write_frames(Source::Public, Vec::new(), (0..).zip(v).take(n).map(Ok))
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn transport_failure_cannot_seal_a_prefix() {
+    let mut bytes = vec![];
+    let rows = (0..)
+        .zip(sample())
+        .take(63)
+        .map(Ok)
+        .chain([Err(std::io::ErrorKind::TimedOut.into())]);
+    let err = J
+        .write_frames(Source::Public, &mut bytes, rows)
+        .unwrap_err();
+    assert_eq!(err.io_kind(), Some(std::io::ErrorKind::TimedOut));
+    assert!(
+        J.read_frames(Source::Public, &bytes[..])
+            .unwrap_err()
+            .is_truncation()
+    );
+}
+
+#[test]
+fn size_budget_includes_prefix_crc_and_seal() {
+    let mut h = J.header();
+    h[7] = 1;
+    let mut state = State::new(J, &h);
+    let data = row(0, 0);
+    state.offset = (32 << 20) - 16 - 24 - data.len() as u64 + 1;
+    assert!(matches!(
+        state.apply(0, data.as_bytes()),
+        Err(Error::InvalidRecord { .. })
+    ));
+    state.offset -= 1;
+    state.apply(0, data.as_bytes()).unwrap();
+}
