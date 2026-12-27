@@ -458,8 +458,8 @@ On failure retain the file for diagnosis and retry with a fresh ID and path.
 Capture and replay retain the original single-subscription v1 format.
 
 Use cargo run --locked -p maxwell-coinbase-feed -- watch ID SECONDS
-for a separate read-only monitor. Use a fresh starting ID and 4 to 300
-seconds per attempt. The drill command closes the first healthy socket
+for a separate read-only monitor. Use a fresh starting ID and 4 to 1800
+seconds per watch attempt. Drill accepts 4 to 300 seconds. The drill command closes the first healthy socket
 and requires another session. Allow an external process deadline for
 connection setup. Three attempts use consecutive IDs on stream 9,
 with 250 and 500 ms pauses. Each starts from empty depth and sequence 0.
@@ -475,6 +475,35 @@ Monotonic time drives expiry. Heartbeats never refresh depth.
 
 Monitor output is diagnostic only. It does not write journals, publish
 downstream or send orders. Discard prior quotes on retirement.
+
+### Feed statistics
+
+Run `cargo run --release --locked -p maxwell-coinbase-feed -- watch ID 60`
+with a fresh numeric ID. Keep stdout for quotes and stderr for telemetry.
+SESSION and DIST describe one attempt. RUN counts retries across attempts.
+A planned disconnect counts as a reconnect when the next attempt starts.
+Elapsed time runs from the end of subscription sends to session exit.
+It excludes connection setup and backoff. Rates count validated text messages, update
+envelopes and incremental price-level changes per second.
+
+Fixed histograms record nanoseconds without allocating per observation.
+Ingestion covers `Watch::observe` after a full text read, excluding metrics
+and output. The legacy `peak_ingest_us` still combines message types.
+Use `snapshot_ns` and `update_ns` for separate costs. Min and max are
+exact. Percentiles use nearest-rank bucket upper bounds,
+capped at the observed maximum. Timing buckets have 32 subdivisions per
+doubling starting at 32 ns. Signed receive-minus-exchange offsets use
+1 ms buckets over +/-3 seconds. Overflow falls back to the observed
+maximum. Empty distributions report only n=0. Inspect the count before
+interpreting tail estimates.
+
+`jitter_ns` measures absolute deviation from a one-second heartbeat interval.
+Compare `update_offset_ns` with `beat_offset_ns` for channel differences.
+Local clock drift compares wall and monotonic elapsed time from the
+first text frame. A 10 ms peak discrepancy or backward wall step flags
+the session. Clock diagnostics include rejected text frames. They
+cannot identify a constant clock error or isolate network transit.
+No quote or freshness decisions depend on these statistics.
 
 ## 13. maxwell-server
 

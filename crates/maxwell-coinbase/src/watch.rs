@@ -101,6 +101,22 @@ impl std::fmt::Display for Fault {
 }
 impl std::error::Error for Fault {}
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Snapshot,
+    Update,
+    Ack,
+    Heartbeat,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Observation {
+    pub kind: Kind,
+    pub changes: usize,
+    /// Local receive time minus exchange time, including clock error.
+    pub offset_ns: i128,
+}
+
 #[derive(Debug)]
 pub struct Quote {
     pub feed: FeedId,
@@ -171,6 +187,16 @@ impl Watch {
 
     /// Returns true only for a sequenced heartbeat.
     pub fn ingest(&mut self, now: Duration, receive_ns: u64, raw: &[u8]) -> Result<bool, Fault> {
+        Ok(self.observe(now, receive_ns, raw)?.kind == Kind::Heartbeat)
+    }
+
+    /// Classify a validated frame without a second decode.
+    pub fn observe(
+        &mut self,
+        now: Duration,
+        receive_ns: u64,
+        raw: &[u8],
+    ) -> Result<Observation, Fault> {
         self.check(now)?;
         let mut book = self.book.take().ok_or(Fault::Closed)?;
         let before = self.controls.counter;
@@ -194,7 +220,20 @@ impl Watch {
         }
         self.sequence = f.sequence.raw();
         self.book = Some(book);
-        Ok(heartbeat)
+        let kind = if heartbeat {
+            Kind::Heartbeat
+        } else if f.snapshot {
+            Kind::Snapshot
+        } else if f.changes.is_empty() {
+            Kind::Ack
+        } else {
+            Kind::Update
+        };
+        Ok(Observation {
+            kind,
+            changes: f.changes.len(),
+            offset_ns: offset,
+        })
     }
 
     pub fn quote(&mut self, now: Duration) -> Result<Option<Quote>, Fault> {

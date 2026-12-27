@@ -182,3 +182,32 @@ fn startup_timeout_and_counter_wrap_are_terminal() {
     assert!(w.ingest(ms(1), WALL, &raw(5, "beat", 0)).is_err());
     assert!(w.quote(ms(1)).is_err());
 }
+
+#[test]
+fn observations_follow_validated_frames() {
+    use maxwell_coinbase::watch::Kind::*;
+    let mut w = Watch::new(feed(5));
+    for (i, (name, kind, n)) in [
+        ("snapshot", Snapshot, 2),
+        ("update", Update, 2),
+        ("ack", Ack, 0),
+        ("both", Ack, 0),
+        ("beat", Heartbeat, 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let s = w.observe(ms(0), WALL - 8, &raw(i as u64, name, 1)).unwrap();
+        assert_eq!((s.kind, s.changes, s.offset_ns), (kind, n, -8));
+    }
+    assert_eq!(w.quote(ms(0)).unwrap().unwrap().updates, 1);
+}
+#[test]
+fn no_observation_after_a_gap() {
+    let mut w = ready();
+    assert!(w.observe(ms(1), WALL, &raw(6, "update", 1)).is_err());
+    assert_eq!(
+        w.observe(ms(2), WALL, &raw(5, "update", 1)).unwrap_err(),
+        Fault::Closed
+    );
+}

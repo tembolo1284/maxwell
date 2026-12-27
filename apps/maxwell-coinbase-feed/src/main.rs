@@ -9,6 +9,7 @@ use std::{
 use tungstenite::{Message, client_tls_with_config, protocol::WebSocketConfig};
 
 mod monitor;
+mod stats;
 const HOST: &str = "advanced-trade-ws.coinbase.com:443";
 const SUB: &str = r#"{"type":"subscribe","channel":"level2","product_ids":["BTC-USD"]}"#;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;

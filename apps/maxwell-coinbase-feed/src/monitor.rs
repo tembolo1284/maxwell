@@ -1,21 +1,32 @@
 use super::{
     Duration, FeedId, Instant, Message, ReceiveTimestamp, Result, SessionId, StreamId, open,
 };
-use maxwell_coinbase::watch::Watch;
+use crate::stats::{Run, Stats};
+use maxwell_coinbase::watch::{Kind, Watch};
 use tungstenite::stream::MaybeTlsStream;
 
 const BEATS: &str = r#"{"type":"subscribe","channel":"heartbeats"}"#;
 
 pub fn run(first: u64, seconds: u64, drill: bool) -> Result<()> {
-    if !(4..=300).contains(&seconds) {
-        return Err("expected 4..300 seconds".into());
+    let limit = if drill { 300 } else { 1800 };
+    if !(4..=limit).contains(&seconds) {
+        return Err(format!("expected 4..{limit} seconds").into());
     }
-    retry(
+    let mut totals = Run::default();
+    let status = retry(
         first,
         drill,
-        |id, cut| session(id, Duration::from_secs(seconds), cut),
+        |id, cut| {
+            let mut stats = Stats::new();
+            let result = session(id, Duration::from_secs(seconds), cut, &mut stats);
+            let label = totals.finish(cut, result.is_ok());
+            stats.report(id, label);
+            result
+        },
         std::thread::sleep,
-    )
+    );
+    totals.report(status.is_ok());
+    status
 }
 
 fn retry(
@@ -45,10 +56,11 @@ fn retry(
     Err("three attempts exhausted".into())
 }
 
-fn session(id: u64, window: Duration, cut: bool) -> Result<()> {
+fn session(id: u64, window: Duration, cut: bool, stats: &mut Stats) -> Result<()> {
     let mut ws = open()?;
     ws.send(Message::Text(BEATS.into()))?;
     let start = Instant::now();
+    stats.start = Some(start);
     let mut state = Watch::new(FeedId::new(StreamId::new(9), SessionId::new(id)));
     let mut reports = 0;
     let mut peak = Duration::ZERO;
@@ -73,7 +85,13 @@ fn session(id: u64, window: Duration, cut: bool) -> Result<()> {
             _ => return Err("connection closed or non-text message".into()),
         };
         let wall = ReceiveTimestamp::now()?.raw();
-        let beat = state.ingest(arrival, wall, text.as_bytes())?;
+        let begin = Instant::now();
+        let result = state.observe(arrival, wall, text.as_bytes());
+        let cost = begin.elapsed();
+        stats.clock(arrival, wall);
+        let sample = result?;
+        stats.record(sample, arrival, cost);
+        let beat = sample.kind == Kind::Heartbeat;
         let now = start.elapsed();
         peak = peak.max(now - arrival);
         if !beat {
