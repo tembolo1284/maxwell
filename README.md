@@ -65,7 +65,7 @@ interoperability adapters and five applications.
 | `maxwell-server` | Integrated market data processing |
 | `maxwell-simulator` | Deterministic synthetic market generation |
 | `maxwell-replay` | Historical recording and playback |
-| `maxwell-coinbase-feed` | Bounded public BTC-USD capture and replay |
+| `maxwell-coinbase-feed` | Public BTC-USD capture, replay and feed health |
 | `maxwell-cli` | Operational commands and diagnostics |
 
 See the [Crate Reference](docs/crates.md) for all workspace packages.

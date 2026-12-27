@@ -6,6 +6,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+maxwell-coinbase = { path = "../../crates/maxwell-coinbase" }
 maxwell-core = { path = "../../crates/maxwell-core" }
 maxwell-replay = { path = "../maxwell-replay" }
 tungstenite = { version = "=0.30.0", features = ["native-tls"] }

@@ -259,6 +259,7 @@ dependencies = [
 name = "maxwell-coinbase-feed"
 version = "0.1.0"
 dependencies = [
+ "maxwell-coinbase",
  "maxwell-core",
  "maxwell-replay",
  "tungstenite",

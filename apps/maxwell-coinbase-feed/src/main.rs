@@ -8,6 +8,7 @@ use std::{
 };
 use tungstenite::{Message, client_tls_with_config, protocol::WebSocketConfig};
 
+mod monitor;
 const HOST: &str = "advanced-trade-ws.coinbase.com:443";
 const SUB: &str = r#"{"type":"subscribe","channel":"level2","product_ids":["BTC-USD"]}"#;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -47,8 +48,7 @@ fn connect() -> Result<TcpStream> {
     Ok(s)
 }
 
-fn capture(j: Journal, path: &str) -> Result<Snapshot> {
-    let start = Instant::now();
+fn open() -> Result<tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<TcpStream>>> {
     let config = WebSocketConfig::default()
         .max_frame_size(Some(16 << 20))
         .max_message_size(Some(16 << 20));
@@ -60,6 +60,12 @@ fn capture(j: Journal, path: &str) -> Result<Snapshot> {
     )
     .map_err(|e| format!("WebSocket handshake failed {e}"))?;
     ws.send(Message::Text(SUB.into()))?;
+    Ok(ws)
+}
+
+fn capture(j: Journal, path: &str) -> Result<Snapshot> {
+    let start = Instant::now();
+    let mut ws = open()?;
     let snapshot = j.record_public(path, || {
         loop {
             let m = ws.read().map_err(io::Error::other)?;
@@ -82,9 +88,12 @@ fn capture(j: Journal, path: &str) -> Result<Snapshot> {
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     let [_, mode, id, path] = &args[..] else {
-        return Err("expected capture|replay ID FILE".into());
+        return Err("expected capture|replay ID FILE or watch|drill ID SECONDS".into());
     };
     let id: u64 = id.parse()?;
+    if matches!(mode.as_str(), "watch" | "drill") {
+        return monitor::run(id, path.parse()?, mode == "drill");
+    }
     let j = Journal {
         feed: FeedId::new(StreamId::new(8), SessionId::new(id)),
         recording_id: id,

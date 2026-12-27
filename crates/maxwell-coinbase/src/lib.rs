@@ -7,6 +7,7 @@ use maxwell_core::{
 use maxwell_sequencer::{SequenceTracker, SequencerError};
 use std::collections::BTreeMap;
 
+pub mod watch;
 mod wire;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -95,12 +96,23 @@ impl BtcUsd {
     /// Public mode also accepts one acknowledgement with no changes. An error drops the entire book.
     /// Start a fresh instance and session with a new snapshot to recover.
     pub fn ingest(&mut self, raw: &[u8]) -> Result<Frame, Error> {
+        self.ingest_with(raw, None)
+    }
+
+    fn ingest_with(
+        &mut self,
+        raw: &[u8],
+        controls: Option<&mut watch::Controls>,
+    ) -> Result<Frame, Error> {
         let mut depth = self.depth.take().ok_or(Error::Closed)?;
         let frame = match wire::decode(self.feed, raw) {
             Err(Error::Schema) if self.public && !depth.ack && raw.len() <= 4096 => {
                 let ack = wire::ack(self.feed, raw)?;
                 depth.ack = true;
                 ack
+            }
+            Err(Error::Schema) if self.public && depth.ack && raw.len() <= 4096 => {
+                controls.ok_or(Error::Schema)?.decode(self.feed, raw)?
             }
             result => {
                 let data = result?;

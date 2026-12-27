@@ -61,7 +61,7 @@ results.
 | maxwell-metrics | Implemented |
 | maxwell-planck | Implemented, translation only |
 | maxwell-coinbase | BTC-USD L2 and subscription sequencing |
-| maxwell-coinbase-feed | Public sample only. Reconnect and stale detection pending. |
+| maxwell-coinbase-feed | Public capture, replay, freshness checks and bounded reconnects. |
 | maxwell-server | Implemented |
 | maxwell-simulator | Implemented |
 | maxwell-replay | Implemented |

@@ -410,7 +410,7 @@ session and snapshot. One side may be empty.
 
 Decoder limits are 16 MiB per message, 200,000 changes per message and
 100,000 levels per side. The sparse book allocates. It never synthesizes
-orders for the L3 server. Continuous transport and Dirac remain open.
+orders for the L3 server. Downstream distribution to Dirac remains open.
 The coinbase module in maxwell-replay handles offline and public BTC-USD journals.
 
 Run cargo test --locked -p maxwell-coinbase to exercise synthetic data.
@@ -455,7 +455,26 @@ The journal limit is 32 MiB including the seal. Socket I/O timeout is
 external deadline for DNS and connection setup. Optional WSS_PROXY
 supports an HTTP CONNECT proxy at http://host:port without credentials.
 On failure retain the file for diagnosis and retry with a fresh ID and path.
-No automatic reconnect, downstream publication or trading integration.
+Capture and replay retain the original single-subscription v1 format.
+
+Use cargo run --locked -p maxwell-coinbase-feed -- watch ID SECONDS
+for a separate read-only monitor. Use a fresh starting ID and 4 to 300
+seconds per attempt. The drill command closes the first healthy socket
+and requires another session. Allow an external process deadline for
+connection setup. Three attempts use consecutive IDs on stream 9,
+with 250 and 500 ms pauses. Each starts from empty depth and sequence 0.
+
+The monitor requests level2 then heartbeats. Both acknowledgements,
+heartbeats and book messages advance one cursor. The heartbeat counter
+must also be contiguous. Quotes require a snapshot, an update, both
+acknowledgements, a heartbeat and both sides. Three seconds of silence
+on either channel retires the session. The signed difference between
+local receive time and exchange time includes clock error and queuing.
+A magnitude of three seconds also fails closed. Keep clocks synchronized.
+Monotonic time drives expiry. Heartbeats never refresh depth.
+
+Monitor output is diagnostic only. It does not write journals, publish
+downstream or send orders. Discard prior quotes on retirement.
 
 ## 13. maxwell-server
 

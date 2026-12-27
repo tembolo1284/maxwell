@@ -62,7 +62,7 @@ fn atoms(text: &str, scale: usize) -> Result<u64, Error> {
     Ok(n)
 }
 
-fn time(text: &str) -> Result<ExchangeTimestamp, Error> {
+pub(super) fn time(text: &str) -> Result<ExchangeTimestamp, Error> {
     if !text.ends_with('Z') || text.len() > 30 || text.as_bytes().get(10) != Some(&b'T') {
         return Err(Error::Time);
     }
