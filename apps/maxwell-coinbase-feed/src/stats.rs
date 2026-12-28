@@ -53,9 +53,9 @@ impl Run {
             "complete"
         }
     }
-    pub fn report(&self, ok: bool) {
+    pub fn report(&self, ok: bool, product: &str) {
         eprintln!(
-            "RUN attempts={} reconnects={} planned={} errors={} ok={ok}",
+            "RUN attempts={} reconnects={} planned={} errors={} ok={ok} product={product}",
             self.attempts,
             self.attempts.saturating_sub(1),
             self.planned,
@@ -150,12 +150,12 @@ impl Stats {
             }
         }
     }
-    pub fn report(&self, id: u64, status: &str) {
+    pub fn report(&self, id: u64, status: &str, product: &str) {
         let dt = self.start.map_or(0, |t| ns(t.elapsed()));
-        self.stamps.report(id);
+        self.stamps.report(id, product);
         let updates = self.update.count();
         eprintln!(
-            "SESSION session={id} status={status} elapsed_ns={dt} frames={} acks={} snapshot_levels={} updates={updates} changes={} beats={} frames_s={:.2} updates_s={:.2} changes_s={:.2} drift_ns={} peak_drift_ns={} wall_backsteps={} clock_alert={}",
+            "SESSION session={id} status={status} elapsed_ns={dt} frames={} acks={} snapshot_levels={} updates={updates} changes={} beats={} frames_s={:.2} updates_s={:.2} changes_s={:.2} drift_ns={} peak_drift_ns={} wall_backsteps={} clock_alert={} product={product}",
             self.frames,
             self.acks,
             self.levels,
@@ -174,13 +174,13 @@ impl Stats {
             ("update_ns", &self.update),
             ("jitter_ns", &self.jitter),
         ] {
-            eprintln!("{}", dist(id, name, h, 0));
+            eprintln!("{} product={product}", dist(id, name, h, 0));
         }
         for (name, h) in [
             ("update_offset_ns", &self.data_offset),
             ("beat_offset_ns", &self.beat_offset),
         ] {
-            eprintln!("{}", dist(id, name, h, ZERO));
+            eprintln!("{} product={product}", dist(id, name, h, ZERO));
         }
     }
 }

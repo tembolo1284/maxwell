@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+use maxwell_coinbase::Product;
 use maxwell_core::{FeedId, ReceiveTimestamp, SessionId, StreamId};
 use maxwell_replay::coinbase::{Journal, Snapshot};
 use std::{
@@ -11,7 +12,7 @@ use tungstenite::{Message, client_tls_with_config, protocol::WebSocketConfig};
 mod monitor;
 mod stats;
 const HOST: &str = "advanced-trade-ws.coinbase.com:443";
-const SUB: &str = r#"{"type":"subscribe","channel":"level2","product_ids":["BTC-USD"]}"#;
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn connect() -> Result<TcpStream> {
@@ -49,7 +50,9 @@ fn connect() -> Result<TcpStream> {
     Ok(s)
 }
 
-fn open() -> Result<tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<TcpStream>>> {
+fn open(
+    product: Product,
+) -> Result<tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<TcpStream>>> {
     let config = WebSocketConfig::default()
         .max_frame_size(Some(16 << 20))
         .max_message_size(Some(16 << 20));
@@ -60,13 +63,17 @@ fn open() -> Result<tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<T
         None,
     )
     .map_err(|e| format!("WebSocket handshake failed {e}"))?;
-    ws.send(Message::Text(SUB.into()))?;
+    let sub = format!(
+        r#"{{"type":"subscribe","channel":"level2","product_ids":["{}"]}}"#,
+        product.id()
+    );
+    ws.send(Message::Text(sub.into()))?;
     Ok(ws)
 }
 
 fn capture(j: Journal, path: &str) -> Result<Snapshot> {
     let start = Instant::now();
-    let mut ws = open()?;
+    let mut ws = open(Product::BtcUsd)?;
     let snapshot = j.record_public(path, || {
         loop {
             let m = ws.read().map_err(io::Error::other)?;
@@ -88,12 +95,35 @@ fn capture(j: Journal, path: &str) -> Result<Snapshot> {
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
-    let [_, mode, id, path] = &args[..] else {
-        return Err("expected capture|replay ID FILE or watch|drill ID SECONDS".into());
+    if let [_, mode, name] = args.as_slice()
+        && mode == "check-product"
+    {
+        let product = name.parse::<Product>()?;
+        let mut data = Vec::new();
+        io::stdin().take(65537).read_to_end(&mut data)?;
+        product.check_metadata(&data)?;
+        println!(
+            "PRODUCT id={name} stream={} price_dp={} size_dp={}",
+            product.monitor_stream(),
+            Product::PRICE_DECIMALS,
+            Product::SIZE_DECIMALS
+        );
+        return Ok(());
+    }
+    let [_, mode, id, path, rest @ ..] = args.as_slice() else {
+        return Err("expected capture|replay ID FILE or watch|drill ID SECONDS [PRODUCT] or check-product PRODUCT".into());
     };
     let id: u64 = id.parse()?;
     if matches!(mode.as_str(), "watch" | "drill") {
-        return monitor::run(id, path.parse()?, mode == "drill");
+        let product = match rest {
+            [] => Product::BtcUsd,
+            [name] => name.parse()?,
+            _ => return Err("expected one product".into()),
+        };
+        return monitor::run(id, path.parse()?, mode == "drill", product);
+    }
+    if !rest.is_empty() {
+        return Err("journal v1 is BTC-USD only".into());
     }
     let j = Journal {
         feed: FeedId::new(StreamId::new(8), SessionId::new(id)),

@@ -2,34 +2,37 @@ use super::{
     Duration, FeedId, Instant, Message, ReceiveTimestamp, Result, SessionId, StreamId, open,
 };
 use crate::stats::{Run, Stats};
+use maxwell_coinbase::Product;
 use maxwell_coinbase::watch::{Kind, Watch};
 use tungstenite::stream::MaybeTlsStream;
 
 const BEATS: &str = r#"{"type":"subscribe","channel":"heartbeats"}"#;
 
-pub fn run(first: u64, seconds: u64, drill: bool) -> Result<()> {
+pub fn run(first: u64, seconds: u64, drill: bool, product: Product) -> Result<()> {
     let limit = if drill { 300 } else { 1800 };
     if !(4..=limit).contains(&seconds) {
         return Err(format!("expected 4..{limit} seconds").into());
     }
     let mut totals = Run::default();
     let status = retry(
+        product.id(),
         first,
         drill,
         |id, cut| {
             let mut stats = Stats::new();
-            let result = session(id, Duration::from_secs(seconds), cut, &mut stats);
+            let result = session(product, id, Duration::from_secs(seconds), cut, &mut stats);
             let label = totals.finish(cut, result.is_ok());
-            stats.report(id, label);
+            stats.report(id, label, product.id());
             result
         },
         std::thread::sleep,
     );
-    totals.report(status.is_ok());
+    totals.report(status.is_ok(), product.id());
     status
 }
 
 fn retry(
+    product: &str,
     first: u64,
     mut cut: bool,
     mut attempt: impl FnMut(u64, bool) -> Result<()>,
@@ -40,14 +43,14 @@ fn retry(
         let id = first + n;
         match attempt(id, cut) {
             Ok(()) if cut => {
-                println!("DRILL retired={id}");
+                println!("DRILL retired={id} product={product}");
                 cut = false;
             }
             Ok(()) => {
-                println!("COMPLETE session={id}");
+                println!("COMPLETE session={id} product={product}");
                 return Ok(());
             }
-            Err(e) => eprintln!("RETIRED session={id} reason={e}"),
+            Err(e) => eprintln!("RETIRED session={id} product={product} reason={e}"),
         }
         if n < 2 {
             pause(Duration::from_millis(250 << n));
@@ -56,12 +59,21 @@ fn retry(
     Err("three attempts exhausted".into())
 }
 
-fn session(id: u64, window: Duration, cut: bool, stats: &mut Stats) -> Result<()> {
-    let mut ws = open()?;
+fn session(
+    product: Product,
+    id: u64,
+    window: Duration,
+    cut: bool,
+    stats: &mut Stats,
+) -> Result<()> {
+    let mut ws = open(product)?;
     ws.send(Message::Text(BEATS.into()))?;
     let start = Instant::now();
     stats.start = Some(start);
-    let mut state = Watch::new(FeedId::new(StreamId::new(9), SessionId::new(id)));
+    let mut state = Watch::for_product(
+        FeedId::new(StreamId::new(product.monitor_stream()), SessionId::new(id)),
+        product,
+    );
     let mut reports = 0;
     let mut peak = Duration::ZERO;
     loop {
@@ -102,7 +114,7 @@ fn session(id: u64, window: Duration, cut: bool, stats: &mut Stats) -> Result<()
         };
         reports += 1;
         println!(
-            "HEALTHY session={id} seq={} heartbeat={} updates={} book_age_us={} offset_ns={} peak_ingest_us={} bid_cents={} ask_cents={}",
+            "HEALTHY session={id} seq={} heartbeat={} updates={} book_age_us={} offset_ns={} peak_ingest_us={} bid_cents={} ask_cents={} product={} stream={}",
             q.sequence,
             q.counter,
             q.updates,
@@ -110,7 +122,9 @@ fn session(id: u64, window: Duration, cut: bool, stats: &mut Stats) -> Result<()
             q.offset_ns,
             peak.as_micros(),
             q.bid.0.raw(),
-            q.ask.0.raw()
+            q.ask.0.raw(),
+            q.product.id(),
+            q.feed.stream_id.raw()
         );
         if (cut && reports >= 2) || (!cut && reports >= 3 && now >= window) {
             state.retire();
@@ -129,6 +143,7 @@ mod tests {
         let delays = std::cell::RefCell::new(Vec::new());
         assert!(
             retry(
+                "BTC-USD",
                 20,
                 false,
                 |id, _| {
@@ -141,12 +156,13 @@ mod tests {
         );
         assert_eq!(ids, [20, 21, 22]);
         assert_eq!(delays.into_inner(), [250, 500]);
-        assert!(retry(u64::MAX, false, |_, _| panic!(), |_| panic!()).is_err());
+        assert!(retry("BTC-USD", u64::MAX, false, |_, _| panic!(), |_| panic!()).is_err());
     }
     #[test]
     fn drill_requires_second_healthy_session() {
         let mut calls = vec![];
         retry(
+            "SOL-USD",
             42,
             true,
             |id, cut| {
@@ -159,6 +175,7 @@ mod tests {
         assert_eq!(calls, [(42, true), (43, false), (44, false)]);
         assert!(
             retry(
+                "ETH-USD",
                 1,
                 true,
                 |_, cut| if cut { Ok(()) } else { Err("offline".into()) },

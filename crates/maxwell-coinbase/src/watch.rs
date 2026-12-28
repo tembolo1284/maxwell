@@ -1,5 +1,5 @@
-//! Freshness for a single BTC-USD level2 plus heartbeats connection.
-use super::{BtcUsd, Error, FeedId, Frame, Price, Quantity, SequenceNumber, Side, wire};
+//! Freshness for a single USD spot level2 plus heartbeats connection.
+use super::{Book, Error, FeedId, Frame, Price, Product, Quantity, SequenceNumber, Side, wire};
 use serde::Deserialize;
 use std::time::Duration;
 
@@ -43,13 +43,18 @@ pub(super) struct Controls {
 }
 
 impl Controls {
-    pub(super) fn decode(&mut self, feed: FeedId, raw: &[u8]) -> Result<Frame, Error> {
+    pub(super) fn decode(
+        &mut self,
+        feed: FeedId,
+        product: Product,
+        raw: &[u8],
+    ) -> Result<Frame, Error> {
         let (seq, stamp) = if !self.both {
             let m: Envelope<Ack> = serde_json::from_slice(raw).map_err(|_| Error::Schema)?;
             let [a] = m.events;
             let s = a.subscriptions;
             if m.channel != "subscriptions"
-                || s.level2[0] != "BTC-USD"
+                || s.level2[0] != product.id()
                 || s.heartbeats[0] != "heartbeats"
                 || !m.extra.is_empty()
                 || !a.extra.is_empty()
@@ -76,6 +81,7 @@ impl Controls {
             (m.sequence_num, m.timestamp)
         };
         Ok(Frame {
+            product,
             feed,
             sequence: SequenceNumber::new(seq),
             timestamp: wire::time(&stamp)?,
@@ -119,6 +125,7 @@ pub struct Observation {
 
 #[derive(Debug)]
 pub struct Quote {
+    pub product: Product,
     pub feed: FeedId,
     pub sequence: u64,
     pub counter: u64,
@@ -132,7 +139,7 @@ pub struct Quote {
 
 /// Pass elapsed monotonic time since subscription. Any fault is terminal.
 pub struct Watch {
-    book: Option<BtcUsd>,
+    book: Option<Book>,
     controls: Controls,
     now: Duration,
     data: Duration,
@@ -143,8 +150,11 @@ pub struct Watch {
 }
 impl Watch {
     pub fn new(feed: FeedId) -> Self {
+        Self::for_product(feed, Product::BtcUsd)
+    }
+    pub fn for_product(feed: FeedId, product: Product) -> Self {
         Self {
-            book: Some(BtcUsd::public(feed)),
+            book: Some(Book::public(feed, product)),
             controls: Controls::default(),
             now: Duration::ZERO,
             data: Duration::ZERO,
@@ -248,6 +258,7 @@ impl Watch {
             return Ok(None);
         };
         Ok(Some(Quote {
+            product: b.product(),
             feed: b.feed,
             sequence: self.sequence,
             counter,

@@ -38,10 +38,10 @@ impl Audit {
             c.max_back = c.max_back.max(old - stamp);
         }
     }
-    pub(super) fn report(&self, id: u64) {
+    pub(super) fn report(&self, id: u64, product: &str) {
         for (name, c) in [("depth", &self.depth), ("heartbeat", &self.beats)] {
             eprintln!(
-                "STAMP session={id} channel={name} samples={} ahead={} max_ahead_ns={} equal={} regressions={} max_back_ns={} status={}",
+                "STAMP session={id} channel={name} samples={} ahead={} max_ahead_ns={} equal={} regressions={} max_back_ns={} status={} product={product}",
                 c.samples,
                 c.ahead,
                 c.max_ahead,

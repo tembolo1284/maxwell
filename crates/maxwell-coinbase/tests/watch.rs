@@ -211,3 +211,153 @@ fn no_observation_after_a_gap() {
         Fault::Closed
     );
 }
+
+mod products {
+    use super::*;
+    use Product::{EthUsd, SolUsd};
+    use maxwell_coinbase::{Book, Error, Product};
+    use maxwell_core::Side;
+
+    fn msg(p: Product, n: u64, k: &str) -> Vec<u8> {
+        String::from_utf8(raw(n, k, 3))
+            .unwrap()
+            .replace("BTC-USD", p.id())
+            .into_bytes()
+    }
+    fn active(p: Product) -> Watch {
+        let mut w = Watch::for_product(
+            FeedId::new(StreamId::new(p.monitor_stream()), SessionId::new(55)),
+            p,
+        );
+        for (n, k) in ["snapshot", "ack", "both", "update", "beat"]
+            .into_iter()
+            .enumerate()
+        {
+            w.ingest(ms(0), WALL, &msg(p, n as u64, k)).unwrap();
+        }
+        w
+    }
+    #[test]
+    fn exact_ids_and_distinct_streams() {
+        assert_eq!(
+            Product::ALL.map(Product::id),
+            ["BTC-USD", "ETH-USD", "SOL-USD"]
+        );
+        assert_eq!(Product::ALL.map(Product::monitor_stream), [9, 10, 11]);
+        for p in Product::ALL {
+            assert_eq!(p.id().parse(), Ok(p));
+        }
+        for bad in [
+            "ETH",
+            "ETH-USDC",
+            "BTC-USD ",
+            "sol-usd",
+            "SOL/USD",
+            "BTC-USD,ETH-USD",
+            "",
+        ] {
+            assert!(bad.parse::<Product>().is_err());
+        }
+    }
+    #[test]
+    fn metadata_cannot_silently_change_units() {
+        let d = json!({"product_id":"ETH-USD","product_type":"SPOT","alias":"",
+            "base_currency_id":"ETH","quote_currency_id":"USD",
+            "price_increment":"0.0100","base_increment":"0.00000001","quote_increment":"0.01"});
+        EthUsd.check_metadata(d.to_string().as_bytes()).unwrap();
+        for (k, v) in [
+            ("product_id", "BTC-USD"),
+            ("product_type", "FUTURE"),
+            ("alias", "ETH-USDC"),
+            ("base_currency_id", "SOL"),
+            ("quote_currency_id", "USDC"),
+            ("price_increment", "0.1"),
+            ("price_increment", "0.001"),
+            ("base_increment", "1e-8"),
+            ("base_increment", "0.000001"),
+            ("quote_increment", "0"),
+        ] {
+            let mut bad = d.clone();
+            bad[k] = json!(v);
+            assert!(EthUsd.check_metadata(bad.to_string().as_bytes()).is_err());
+        }
+        assert_eq!(EthUsd.check_metadata(&vec![0; 65537]), Err(Error::Capacity));
+    }
+    #[test]
+    fn all_products_use_exact_units() {
+        for p in Product::ALL {
+            let mut b = Book::new(feed(1), p);
+            let mut d: serde_json::Value = serde_json::from_slice(&msg(p, 0, "snapshot")).unwrap();
+            let row = &mut d["events"][0]["updates"][0];
+            row["price_level"] = json!("1.23");
+            row["new_quantity"] = json!("0.00000001");
+            let f = b.ingest(d.to_string().as_bytes()).unwrap();
+            assert_eq!((f.product, b.product()), (p, p));
+            let (price, qty) = b.best(Side::Buy).unwrap();
+            assert_eq!((price.raw(), qty.raw()), (123, 1));
+        }
+    }
+    #[test]
+    fn every_ack_is_bound() {
+        for p in Product::ALL {
+            for other in Product::ALL {
+                if p == other {
+                    continue;
+                }
+                let mut w = Watch::for_product(feed(2), p);
+                assert!(w.ingest(ms(0), WALL, &msg(other, 0, "ack")).is_err());
+                let mut w = Watch::for_product(feed(3), p);
+                w.ingest(ms(0), WALL, &msg(p, 0, "ack")).unwrap();
+                assert!(w.ingest(ms(0), WALL, &msg(other, 1, "both")).is_err());
+                assert_eq!(w.quote(ms(0)).unwrap_err(), Fault::Closed);
+            }
+        }
+    }
+    #[test]
+    fn mixed_update_retires_book() {
+        let mut b = Book::new(feed(4), SolUsd);
+        b.ingest(&msg(SolUsd, 0, "snapshot")).unwrap();
+        let mut d: serde_json::Value = serde_json::from_slice(&msg(SolUsd, 1, "update")).unwrap();
+        let mut bad = d["events"][0].clone();
+        bad["product_id"] = json!("ETH-USD");
+        d["events"].as_array_mut().unwrap().push(bad);
+        assert_eq!(b.ingest(d.to_string().as_bytes()), Err(Error::Stream));
+        assert!(b.best(Side::Buy).is_none());
+        assert_eq!(b.ingest(&msg(SolUsd, 1, "update")), Err(Error::Closed));
+    }
+    #[test]
+    fn independent_cursors_and_retirement() {
+        let mut watches = Product::ALL.map(active);
+        assert!(
+            watches[1]
+                .ingest(ms(1), WALL, &msg(EthUsd, 6, "update"))
+                .is_err()
+        );
+        assert_eq!(watches[1].quote(ms(1)).unwrap_err(), Fault::Closed);
+        for i in [0, 2] {
+            let p = Product::ALL[i];
+            watches[i]
+                .ingest(ms(1), WALL, &msg(p, 5, "update"))
+                .unwrap();
+            let q = watches[i].quote(ms(2)).unwrap().unwrap();
+            assert_eq!(
+                (q.product, q.feed.stream_id.raw(), q.sequence, q.updates),
+                (p, p.monitor_stream(), 5, 2)
+            );
+        }
+    }
+    #[test]
+    fn legacy_paths_stay_btc_only() {
+        for p in [EthUsd, SolUsd] {
+            assert_eq!(
+                BtcUsd::new(feed(5)).ingest(&msg(p, 0, "snapshot")),
+                Err(Error::Stream)
+            );
+            assert!(
+                Watch::new(feed(6))
+                    .ingest(ms(0), WALL, &msg(p, 0, "ack"))
+                    .is_err()
+            );
+        }
+    }
+}

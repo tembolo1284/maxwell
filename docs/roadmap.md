@@ -60,8 +60,8 @@ results.
 | maxwell-client | Implemented |
 | maxwell-metrics | Implemented |
 | maxwell-planck | Implemented, translation only |
-| maxwell-coinbase | BTC-USD L2 and subscription sequencing |
-| maxwell-coinbase-feed | Public capture, replay, freshness checks, bounded reconnects and session telemetry. |
+| maxwell-coinbase | BTC, ETH and SOL USD spot books with product-bound sequencing |
+| maxwell-coinbase-feed | One live product per process, bounded recovery and BTC-USD journal v1. |
 | maxwell-server | Implemented |
 | maxwell-simulator | Implemented |
 | maxwell-replay | Implemented |

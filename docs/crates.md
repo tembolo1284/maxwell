@@ -28,7 +28,7 @@ compile-time dependencies.
 | maxwell-client | crates/maxwell-client | Consumer market state |
 | maxwell-metrics | crates/maxwell-metrics | Instrumentation |
 | maxwell-planck | crates/maxwell-planck | Planck feed translation |
-| maxwell-coinbase | crates/maxwell-coinbase | BTC-USD L2 |
+| maxwell-coinbase | crates/maxwell-coinbase | BTC-USD, ETH-USD and SOL-USD L2 |
 | maxwell-coinbase-feed | apps/maxwell-coinbase-feed | Public capture and replay |
 | maxwell-server | apps/maxwell-server | Integrated server |
 | maxwell-simulator | apps/maxwell-simulator | Synthetic market generation |
@@ -401,10 +401,16 @@ a venue restarts remain future work.
 
 ## 12B. maxwell-coinbase
 
-In offline mode give BtcUsd one FeedId per session and pass complete l2_data messages
+Book::new(feed, product) binds an offline book. Book::public and
+Watch::for_product use a dedicated public connection per product.
+The legacy BtcUsd and Watch::new constructors stay BTC-only. Use a
+fresh FeedId per subscription. Frames and quotes identify the product.
+Both acknowledgements and every event must match the selected pair.
+
+In offline mode pass complete l2_data messages
 to ingest. Route control traffic separately. The first message must be
 a snapshot. Each following message advances the sequence once, even
-when it updates multiple levels. Prices use cents and sizes use satoshis.
+when it updates multiple levels. Prices use cents and sizes use hundred-millionths of the base asset.
 Zero removes a level. Any failure retires the book and requires a new
 session and snapshot. One side may be empty.
 
@@ -457,11 +463,22 @@ supports an HTTP CONNECT proxy at http://host:port without credentials.
 On failure retain the file for diagnosis and retry with a fresh ID and path.
 Capture and replay retain the original single-subscription v1 format.
 
+For watch and drill, append BTC-USD (default), ETH-USD or SOL-USD
+after SECONDS. The monitor uses stream 9, 10 or 11 respectively.
+Run cargo run --release --locked -p maxwell-coinbase-feed -- watch 101 20 ETH-USD
+Each process tracks one pair. Output includes product tags. V1 capture
+and replay have no product field and retain the BTC-only command syntax.
+
+Pass the public Coinbase product JSON on stdin to check-product PRODUCT
+to check the exact USD spot identity, price, quote and base increments.
+The batch checks these before live sampling. The monitor itself uses
+pinned units and does not fetch REST metadata or assess trade eligibility.
+
 Use cargo run --locked -p maxwell-coinbase-feed -- watch ID SECONDS
 for a separate read-only monitor. Use a fresh starting ID and 4 to 1800
 seconds per watch attempt. Drill accepts 4 to 300 seconds. The drill command closes the first healthy socket
 and requires another session. Allow an external process deadline for
-connection setup. Three attempts use consecutive IDs on stream 9,
+connection setup. Three attempts use consecutive IDs on the selected stream,
 with 250 and 500 ms pauses. Each starts from empty depth and sequence 0.
 
 The monitor requests level2 then heartbeats. Both acknowledgements,

@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Coinbase Advanced Trade L2. One BTC-USD subscription per instance.
+//! Coinbase Advanced Trade L2. One USD spot product per instance.
 
 use maxwell_core::{
     ExchangeTimestamp, FeedId, Price, PriceLevelUpdated, Quantity, SequenceNumber, Side,
@@ -7,6 +7,8 @@ use maxwell_core::{
 use maxwell_sequencer::{SequenceTracker, SequencerError};
 use std::collections::BTreeMap;
 
+mod product;
+pub use product::Product;
 pub mod watch;
 mod wire;
 
@@ -25,7 +27,7 @@ pub enum Error {
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Coinbase BTC-USD L2: {self:?}")
+        write!(f, "Coinbase spot L2: {self:?}")
     }
 }
 impl std::error::Error for Error {}
@@ -33,6 +35,7 @@ impl std::error::Error for Error {}
 /// A sequence identifies the entire message. Changes retain wire order and event time.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Frame {
+    pub product: Product,
     pub feed: FeedId,
     pub sequence: SequenceNumber,
     pub timestamp: ExchangeTimestamp,
@@ -48,15 +51,44 @@ struct Depth {
     cursor: Option<SequenceTracker>,
 }
 
-pub struct BtcUsd {
+/// BTC-only compatibility API for v1 journals.
+pub struct BtcUsd(Book);
+impl BtcUsd {
+    pub fn new(feed: FeedId) -> Self {
+        Self(Book::new(feed, Product::BtcUsd))
+    }
+    pub fn public(feed: FeedId) -> Self {
+        Self(Book::public(feed, Product::BtcUsd))
+    }
+    pub fn acknowledged(&self) -> bool {
+        self.0.acknowledged()
+    }
+    pub fn levels(&self, side: Side) -> impl DoubleEndedIterator<Item = (Price, Quantity)> + '_ {
+        self.0.levels(side)
+    }
+    pub fn best(&self, side: Side) -> Option<(Price, Quantity)> {
+        self.0.best(side)
+    }
+    pub fn ingest(&mut self, raw: &[u8]) -> Result<Frame, Error> {
+        self.0.ingest(raw)
+    }
+}
+
+/// One immutable product binding and one sequence domain.
+pub struct Book {
+    product: Product,
     feed: FeedId,
     public: bool,
     depth: Option<Depth>,
 }
 
-impl BtcUsd {
-    pub fn new(feed: FeedId) -> Self {
+impl Book {
+    pub fn product(&self) -> Product {
+        self.product
+    }
+    pub fn new(feed: FeedId, product: Product) -> Self {
         Self {
+            product,
             feed,
             public: false,
             depth: Some(Depth::default()),
@@ -64,10 +96,10 @@ impl BtcUsd {
     }
 
     /// One public level2 subscription with a sequenced acknowledgement.
-    pub fn public(feed: FeedId) -> Self {
+    pub fn public(feed: FeedId, product: Product) -> Self {
         Self {
             public: true,
-            ..Self::new(feed)
+            ..Self::new(feed, product)
         }
     }
 
@@ -105,15 +137,15 @@ impl BtcUsd {
         controls: Option<&mut watch::Controls>,
     ) -> Result<Frame, Error> {
         let mut depth = self.depth.take().ok_or(Error::Closed)?;
-        let frame = match wire::decode(self.feed, raw) {
+        let frame = match wire::decode(self.feed, self.product, raw) {
             Err(Error::Schema) if self.public && !depth.ack && raw.len() <= 4096 => {
-                let ack = wire::ack(self.feed, raw)?;
+                let ack = wire::ack(self.feed, self.product, raw)?;
                 depth.ack = true;
                 ack
             }
-            Err(Error::Schema) if self.public && depth.ack && raw.len() <= 4096 => {
-                controls.ok_or(Error::Schema)?.decode(self.feed, raw)?
-            }
+            Err(Error::Schema) if self.public && depth.ack && raw.len() <= 4096 => controls
+                .ok_or(Error::Schema)?
+                .decode(self.feed, self.product, raw)?,
             result => {
                 let data = result?;
                 if data.snapshot == depth.snapshot {

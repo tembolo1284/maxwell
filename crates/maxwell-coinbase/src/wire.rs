@@ -1,4 +1,4 @@
-use super::{Error, Frame};
+use super::{Error, Frame, Product};
 use maxwell_core::{
     ExchangeTimestamp, FeedId, Price, PriceLevelUpdated, Quantity, SequenceNumber, Side,
 };
@@ -36,7 +36,7 @@ struct Row<'a> {
     _extra: serde::de::IgnoredAny,
 }
 
-fn atoms(text: &str, scale: usize) -> Result<u64, Error> {
+pub(super) fn atoms(text: &str, scale: usize) -> Result<u64, Error> {
     let (whole, fraction) = match text.split_once('.') {
         Some((_, "")) => return Err(Error::Decimal),
         Some((w, f)) => (w, f.trim_end_matches('0')),
@@ -76,7 +76,7 @@ pub(super) fn time(text: &str) -> Result<ExchangeTimestamp, Error> {
     ))
 }
 
-pub(super) fn decode(feed: FeedId, raw: &[u8]) -> Result<Frame, Error> {
+pub(super) fn decode(feed: FeedId, product: Product, raw: &[u8]) -> Result<Frame, Error> {
     if raw.len() > 16 * 1024 * 1024 {
         return Err(Error::Capacity);
     }
@@ -90,7 +90,7 @@ pub(super) fn decode(feed: FeedId, raw: &[u8]) -> Result<Frame, Error> {
     }
     let mut changes = Vec::new();
     for event in msg.events {
-        if event.product_id != "BTC-USD" {
+        if event.product_id != product.id() {
             return Err(Error::Stream);
         }
         if (!snapshot && event.r#type != "update") || event.updates.is_empty() {
@@ -105,7 +105,8 @@ pub(super) fn decode(feed: FeedId, raw: &[u8]) -> Result<Frame, Error> {
                 "offer" => Side::Sell,
                 _ => return Err(Error::Schema),
             };
-            let cents = i64::try_from(atoms(row.price_level, 2)?).map_err(|_| Error::Decimal)?;
+            let cents = i64::try_from(atoms(row.price_level, Product::PRICE_DECIMALS)?)
+                .map_err(|_| Error::Decimal)?;
             if cents == 0 {
                 return Err(Error::Decimal);
             }
@@ -113,7 +114,7 @@ pub(super) fn decode(feed: FeedId, raw: &[u8]) -> Result<Frame, Error> {
                 time(row.event_time)?,
                 PriceLevelUpdated {
                     price: Price::new(cents),
-                    quantity: Quantity::new(atoms(row.new_quantity, 8)?),
+                    quantity: Quantity::new(atoms(row.new_quantity, Product::SIZE_DECIMALS)?),
                     order_count: None,
                     side,
                 },
@@ -122,6 +123,7 @@ pub(super) fn decode(feed: FeedId, raw: &[u8]) -> Result<Frame, Error> {
     }
     Ok(Frame {
         feed,
+        product,
         sequence: SequenceNumber::new(msg.sequence_num),
         timestamp: time(msg.timestamp)?,
         snapshot,
@@ -129,7 +131,7 @@ pub(super) fn decode(feed: FeedId, raw: &[u8]) -> Result<Frame, Error> {
     })
 }
 
-pub(super) fn ack(feed: FeedId, raw: &[u8]) -> Result<Frame, Error> {
+pub(super) fn ack(feed: FeedId, product: Product, raw: &[u8]) -> Result<Frame, Error> {
     type Extra = std::collections::BTreeMap<String, serde::de::IgnoredAny>;
     #[derive(Deserialize)]
     struct Ack {
@@ -155,7 +157,7 @@ pub(super) fn ack(feed: FeedId, raw: &[u8]) -> Result<Frame, Error> {
     let a: Ack = serde_json::from_slice(raw).map_err(|_| Error::Schema)?;
     let [e] = a.events;
     if a.channel != "subscriptions"
-        || e.subscriptions.level2[0] != "BTC-USD"
+        || e.subscriptions.level2[0] != product.id()
         || !a.extra.is_empty()
         || !e.extra.is_empty()
         || !e.subscriptions.extra.is_empty()
@@ -164,6 +166,7 @@ pub(super) fn ack(feed: FeedId, raw: &[u8]) -> Result<Frame, Error> {
     }
     Ok(Frame {
         feed,
+        product,
         sequence: SequenceNumber::new(a.sequence_num),
         timestamp: time(&a.timestamp)?,
         snapshot: false,
