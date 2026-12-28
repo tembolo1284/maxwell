@@ -169,14 +169,15 @@ pub(super) fn drive(
             } else {
                 None
             };
-            log.lock().map_err(|_| "recorder poisoned")?.push(
-                product,
-                id,
-                arrival,
-                wall,
-                text.as_bytes(),
-                end,
-            )?;
+            let mut log = log.lock().map_err(|_| "recorder poisoned")?;
+            log.tape
+                .push(product, id, arrival, wall, text.as_bytes(), end)?;
+            if let Some(o) = &mut log.output {
+                let event = state
+                    .spot(start.elapsed(), done)?
+                    .ok_or("missing live event")?;
+                o.send(event)?;
+            }
         }
         if done {
             state.retire();

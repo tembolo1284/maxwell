@@ -504,6 +504,39 @@ Monotonic time drives expiry. Heartbeats never refresh depth.
 Monitor output is diagnostic only. It does not write journals, publish
 downstream or send orders. Discard prior quotes on retirement.
 
+### Normalized Coinbase spot publication
+
+Run the release maxwell-coinbase-feed binary with
+**publish-group ID SECONDS FILE [drill]**. This uses the group v2 limits
+below and creates a new journal on success. **replay-events ID FILE**
+validates an entire v2 file before emitting the same lines offline.
+Treat replay as historical. Keep replay separate from live inputs.
+
+Each stdout line begins with SPOT1 and space-separated key=value fields.
+Parse integers exactly. n starts at 1 per run in journal append order.
+Scope sequence to product, stream and session. frame identifies the
+accepted source message. receive_ns and exchange_ns are Unix nanoseconds
+for that frame. Each accepted frame yields one event. A heartbeat
+can enable a quote but does not reset book_age_ns. Price and base
+quantity use the explicit price_dp and size_dp scales (both 8).
+Quotes carry bid_e8, ask_e8, bid_size_e8 and ask_size_e8.
+A quote expires ttl_ns after source receipt. Account for delivery delay,
+clock uncertainty and local monotonic expiry. Never restart the full
+lifetime on receipt downstream.
+
+Clear the matching quote on state=invalid. Unavailable covers warm-up
+and missing sides. End replaces the terminal frame quote, including
+the old ETH session in a drill. On a worker error with an open quote
+Fault reuses the last accepted frame metadata and advances n only.
+A new session starts empty. Clear all on a gap in n, malformed input,
+EOF or writer failure. Independent streams have no common exchange clock.
+
+The live Maxwell publisher has one 256-entry subscriber. A full queue
+rejects the publication and fails capture. The writer drains outside the
+recording lock. A blocked pipe can delay shutdown, so supervise the CLI.
+Live output can precede a failed capture. Only a successful exit
+confirms the complete recording. No order submission is involved.
+
 ### Group journal v2
 
 Run the release maxwell-coinbase-feed binary with

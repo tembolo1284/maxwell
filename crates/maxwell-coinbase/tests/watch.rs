@@ -365,3 +365,74 @@ mod products {
         }
     }
 }
+
+mod publication {
+    use super::*;
+    use maxwell_coinbase::watch::{Kind, State};
+    #[test]
+    fn warmup_and_end_have_no_prices() {
+        let mut w = Watch::new(feed(5));
+        assert!(w.spot(ms(0), false).unwrap().is_none());
+        w.ingest(ms(0), WALL, &raw(0, "snapshot", 1)).unwrap();
+        assert_eq!(
+            w.spot(ms(0), false).unwrap().unwrap().state,
+            State::Unavailable
+        );
+        assert_eq!(
+            ready().spot(ms(5), true).unwrap().unwrap().state,
+            State::End
+        );
+    }
+    #[test]
+    fn heartbeat_reports_original_depth_age_and_deadline() {
+        let mut w = ready();
+        w.ingest(ms(500), WALL + 500_000_000, &raw(5, "beat", 9))
+            .unwrap();
+        let s = w.spot(ms(600), false).unwrap().unwrap();
+        assert_eq!(
+            (s.kind, s.sequence, s.exchange_ns, s.receive_ns),
+            (Kind::Heartbeat, 5, WALL, WALL + 500_000_000)
+        );
+        assert!(matches!(
+            s.state,
+            State::Quote {
+                book_age_ns: 500_000_000,
+                ttl_ns: 2_500_000_000,
+                ..
+            }
+        ));
+        assert_eq!(s, w.spot(ms(800), false).unwrap().unwrap());
+        assert_eq!(w.spot(ms(3000), false), Err(Fault::StaleBook));
+    }
+    #[test]
+    fn positive_lag_shortens_lifetime() {
+        let mut w = ready();
+        w.ingest(ms(100), WALL + 750_000_000, &raw(5, "update", 2))
+            .unwrap();
+        let s = w.spot(ms(130), false).unwrap().unwrap();
+        assert!(matches!(
+            s.state,
+            State::Quote {
+                book_age_ns: 0,
+                ttl_ns: 2_250_000_000,
+                ..
+            }
+        ));
+    }
+    #[test]
+    fn one_sided_book_withdraws_until_restored() {
+        let mut w = ready();
+        w.ingest(ms(1), WALL, &raw(5, "update", 0)).unwrap();
+        assert_eq!(
+            w.spot(ms(1), false).unwrap().unwrap().state,
+            State::Unavailable
+        );
+        w.ingest(ms(2), WALL, &raw(6, "update", 2)).unwrap();
+        assert!(matches!(
+            w.spot(ms(2), false).unwrap().unwrap().state,
+            State::Quote { .. }
+        ));
+        assert!(w.ingest(ms(3), WALL, &raw(8, "update", 1)).is_err());
+        assert_eq!(w.spot(ms(3), false), Err(Fault::Closed));
+    }
+}

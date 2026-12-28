@@ -9,6 +9,7 @@ publish = false
 maxwell-coinbase = { path = "../../crates/maxwell-coinbase" }
 maxwell-core = { path = "../../crates/maxwell-core" }
 maxwell-metrics = { path = "../../crates/maxwell-metrics" }
+maxwell-publisher = { path = "../../crates/maxwell-publisher" }
 maxwell-replay = { path = "../maxwell-replay" }
 tungstenite = { version = "=0.30.0", features = ["native-tls"] }
 

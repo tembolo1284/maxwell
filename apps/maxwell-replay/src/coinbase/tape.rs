@@ -1,5 +1,6 @@
 //! Bounded v2 spot recordings. The byte order is the recorder's append order.
 use crate::format::{Crc32c, crc32c};
+use maxwell_coinbase::watch::Spot;
 use maxwell_coinbase::{Product, watch::Watch};
 use maxwell_core::{FeedId, Price, Quantity, SessionId, Side, StreamId};
 use std::{
@@ -179,11 +180,21 @@ impl Tape {
 }
 
 pub fn replay(id: u64, path: impl AsRef<Path>) -> io::Result<Vec<Depth>> {
+    decode(id, &read(path)?)
+}
+
+/// No event escapes until the complete journal and its closing depth are verified.
+pub fn events(id: u64, path: impl AsRef<Path>) -> io::Result<Vec<Spot>> {
+    let mut events = Vec::with_capacity(LIMIT as usize);
+    walk(id, &read(path)?, Some(&mut events))?;
+    Ok(events)
+}
+fn read(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
     let mut data = Vec::with_capacity(CAP + 1);
     File::open(path)?
         .take(CAP as u64 + 1)
         .read_to_end(&mut data)?;
-    decode(id, &data)
+    Ok(data)
 }
 
 fn take<const N: usize>(r: &mut &[u8]) -> io::Result<[u8; N]> {
@@ -193,6 +204,9 @@ fn take<const N: usize>(r: &mut &[u8]) -> io::Result<[u8; N]> {
 }
 
 fn decode(id: u64, data: &[u8]) -> io::Result<Vec<Depth>> {
+    walk(id, data, None)
+}
+fn walk(id: u64, data: &[u8], mut events: Option<&mut Vec<Spot>>) -> io::Result<Vec<Depth>> {
     require((16 + FOOT..=CAP).contains(&data.len()), "invalid tape size")?;
     let (body, mut footer) = data.split_at(data.len() - FOOT);
     let count = u32::from_le_bytes(take(&mut footer)?);
@@ -239,6 +253,13 @@ fn decode(id: u64, data: &[u8]) -> io::Result<Vec<Depth>> {
         r = rest;
         let w = &mut watches[i];
         let obs = w.observe(at, wall, raw).map_err(io::Error::other)?;
+        if let Some(rows) = &mut events {
+            rows.push(
+                w.spot(at, end == 1)
+                    .map_err(io::Error::other)?
+                    .ok_or_else(|| bad("missing event"))?,
+            );
+        }
         if end == 1 {
             ends[i] = Some(Depth::capture(w, at, wall, obs.offset_ns)?);
             w.retire();

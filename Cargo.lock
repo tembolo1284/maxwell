@@ -262,6 +262,7 @@ dependencies = [
  "maxwell-coinbase",
  "maxwell-core",
  "maxwell-metrics",
+ "maxwell-publisher",
  "maxwell-replay",
  "tungstenite",
 ]

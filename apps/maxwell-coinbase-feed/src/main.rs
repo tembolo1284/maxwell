@@ -10,9 +10,10 @@ use std::{
 use tungstenite::{Message, client_tls_with_config, protocol::WebSocketConfig};
 
 use maxwell_replay::coinbase::tape;
-type Log<'a> = Option<&'a std::sync::Mutex<tape::Tape>>;
+type Log<'a> = Option<&'a std::sync::Mutex<output::Capture>>;
 mod group;
 mod monitor;
+mod output;
 mod stats;
 const HOST: &str = "advanced-trade-ws.coinbase.com:443";
 
@@ -96,21 +97,6 @@ fn capture(j: Journal, path: &str) -> Result<Snapshot> {
     Ok(snapshot)
 }
 
-fn capture_group(id: u64, seconds: u64, path: &str, drill: bool) -> Result<Vec<tape::Depth>> {
-    if !(8..=60).contains(&seconds) {
-        return Err("expected 8..60 seconds".into());
-    }
-    if std::path::Path::new(path).try_exists()? {
-        return Err("destination exists".into());
-    }
-    let log = std::sync::Mutex::new(tape::Tape::new(id, drill)?);
-    group::run(id, seconds, drill, Some(&log))?;
-    Ok(log
-        .into_inner()
-        .map_err(|_| "recorder poisoned")?
-        .save(path)?)
-}
-
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     if let [_, mode, name] = args.as_slice()
@@ -133,15 +119,27 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let [_, mode, id, path, rest @ ..] = args.as_slice() else {
-        return Err("expected capture|replay ID FILE or watch|drill ID SECONDS [PRODUCT] or group ID SECONDS [drill] or check-product PRODUCT or capture-group ID SECONDS FILE [drill] or replay-group ID FILE".into());
+        return Err("expected capture|replay ID FILE or watch|drill ID SECONDS [PRODUCT] or group ID SECONDS [drill] or check-product PRODUCT or capture-group ID SECONDS FILE [drill] or replay-group ID FILE or publish-group ID SECONDS FILE [drill] or replay-events ID FILE".into());
     };
     let id: u64 = id.parse()?;
+    if mode == "replay-events" && rest.is_empty() {
+        return output::replay(id, path);
+    }
+    if mode == "publish-group" {
+        let (file, drill) = match rest {
+            [f] => (f, false),
+            [f, d] if d == "drill" => (f, true),
+            _ => return Err("expected publish-group ID SECONDS FILE [drill]".into()),
+        };
+        output::capture(id, path.parse()?, file, drill, true)?;
+        return Ok(());
+    }
     if matches!(mode.as_str(), "capture-group" | "replay-group") {
         let books = match (mode.as_str(), rest) {
             ("replay-group", []) => tape::replay(id, path)?,
-            ("capture-group", [file]) => capture_group(id, path.parse()?, file, false)?,
+            ("capture-group", [file]) => output::capture(id, path.parse()?, file, false, false)?,
             ("capture-group", [file, v]) if v == "drill" => {
-                capture_group(id, path.parse()?, file, true)?
+                output::capture(id, path.parse()?, file, true, false)?
             }
             _ => {
                 return Err(

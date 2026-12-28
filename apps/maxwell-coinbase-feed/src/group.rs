@@ -110,7 +110,13 @@ fn worker(
         stats.report(id, label, product.id());
         if let Err(e) = result {
             eprintln!("RETIRED product={} session={id} reason={e}", product.id());
-            if log.is_some() {
+            if let Some(log) = log {
+                if let Ok(mut c) = log.lock()
+                    && let Some(o) = &mut c.output
+                    && let Err(err) = o.fault(i, id)
+                {
+                    eprintln!("Invalidation failed {err}");
+                }
                 break;
             }
         } else if !cut {

@@ -754,8 +754,8 @@ advanced production feature is complete.
   freshness check. The ETH drill tests continuity of BTC and SOL.
 - 10 records grouped spot v2 sessions with explicit units and full-depth
   replay checks. The BTC v1 cent format remains readable.
-- 11 will publish normalized observations with product, scale, sequence,
-  session, timestamps and invalidation events.
+- 11 publishes versioned SPOT1 quotes and invalidations with independent
+  stream identities, source times, E8 units and deterministic v2 replay.
 - 12 will measure sustained load, memory bounds, reconnects and tail latency.
 - 13 will add read-only dated futures with contract identifiers, multipliers,
   tick and lot rules, expiry, settlement and rollover.

@@ -142,6 +142,7 @@ pub struct Quote {
 pub struct Watch {
     book: Option<Book>,
     controls: Controls,
+    stamp: Option<(Duration, u64, u64, Kind)>,
     now: Duration,
     data: Duration,
     beat: Duration,
@@ -157,6 +158,7 @@ impl Watch {
         Self {
             book: Some(Book::public(feed, product)),
             controls: Controls::default(),
+            stamp: None,
             now: Duration::ZERO,
             data: Duration::ZERO,
             beat: Duration::ZERO,
@@ -240,6 +242,7 @@ impl Watch {
         } else {
             Kind::Update
         };
+        self.stamp = Some((now, receive_ns, f.timestamp.raw(), kind));
         Ok(Observation {
             kind,
             changes: f.changes.len(),
@@ -274,6 +277,64 @@ impl Watch {
             book_age: now - self.data,
             beat_age: now - self.beat,
             offset_ns: self.offset,
+        }))
+    }
+}
+
+/// A session-scoped top of book. Invalid states never carry prices.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum State {
+    Quote {
+        bid: (Price, Quantity),
+        ask: (Price, Quantity),
+        book_age_ns: u64,
+        ttl_ns: u64,
+    },
+    Unavailable,
+    End,
+    Fault,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Spot {
+    pub product: Product,
+    pub feed: FeedId,
+    pub sequence: u64,
+    pub receive_ns: u64,
+    pub exchange_ns: u64,
+    pub kind: Kind,
+    pub state: State,
+}
+
+impl Watch {
+    /// Source times and expiry are relative to the accepted frame, even on a heartbeat.
+    pub fn spot(&mut self, now: Duration, end: bool) -> Result<Option<Spot>, Fault> {
+        let quote = self.quote(now)?;
+        let Some((at, receive_ns, exchange_ns, kind)) = self.stamp else {
+            return Ok(None);
+        };
+        let state = if end {
+            State::End
+        } else if let Some(q) = quote {
+            let ttl = self.remaining(now)? + (now - at);
+            State::Quote {
+                bid: q.bid,
+                ask: q.ask,
+                book_age_ns: (at - self.data).as_nanos() as u64,
+                ttl_ns: ttl.as_nanos() as u64,
+            }
+        } else {
+            State::Unavailable
+        };
+        let b = self.book.as_ref().ok_or(Fault::Closed)?;
+        Ok(Some(Spot {
+            product: b.product(),
+            feed: b.feed,
+            sequence: self.sequence,
+            receive_ns,
+            exchange_ns,
+            kind,
+            state,
         }))
     }
 }
