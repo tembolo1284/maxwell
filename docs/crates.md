@@ -476,7 +476,7 @@ Capture and replay retain the original single-subscription v1 format.
 For watch and drill, append BTC-USD (default), ETH-USD or SOL-USD
 after SECONDS. The monitor uses stream 9, 10 or 11 respectively.
 Run cargo run --release --locked -p maxwell-coinbase-feed -- watch 101 20 ETH-USD
-Each process tracks one pair. HEALTHY reports bid_e8, ask_e8 and price_dp=8.
+Watch and drill track one pair per process. HEALTHY reports bid_e8, ask_e8 and price_dp=8.
 Legacy bid_cents and ask_cents appear only if both conversions are exact. V1 capture
 and replay have no product field and retain the BTC-only command syntax.
 
@@ -503,6 +503,31 @@ Monotonic time drives expiry. Heartbeats never refresh depth.
 
 Monitor output is diagnostic only. It does not write journals, publish
 downstream or send orders. Discard prior quotes on retirement.
+
+### Concurrent spot health
+
+Run cargo run --release --locked -p maxwell-coinbase-feed -- group 100 20 drill
+for a planned ETH disconnect. Omit drill for normal monitoring. Allow 8 to
+1800 seconds including connection setup. Reserve nine fresh session IDs
+starting at the supplied ID. BTC uses offsets 0 to 2, ETH 3 to 5 and SOL
+6 to 8 on streams 9, 10 and 11. Each worker owns its socket, Watch and
+statistics. Each attempt starts with empty depth. Failures withdraw the
+quote before retrying. At most three attempts run per product.
+
+GROUP samples the latest tops every 200 ms. Each product has either a dash
+or session:sequence:updates:bid_e8:ask_e8. A short mutex protects three
+fixed slots. Intermediate tops are overwritten. No queue or lock spans
+network reads, decoding or output. A missing side or expired depth or
+heartbeat makes that product unavailable. Ready requires all three fresh
+at sample time. This is a diagnostic view across independent exchange
+times. It supplies neither synchronized trading signals nor a replay log.
+
+After one second of ready samples the drill retires ETH and waits 1.5 s
+before reconnecting. The retired field gives its old session or zero
+before the cut. Success requires a final second of ready samples, a new
+ETH session after any planned cut and clean worker exits. GROUP_END
+invalidates all quotes. Workers finish cooperatively on the next frame.
+Use an external timeout for DNS, blocking socket setup and shutdown.
 
 ### Feed statistics
 

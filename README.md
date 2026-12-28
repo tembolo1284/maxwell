@@ -38,7 +38,7 @@ See [Architecture](docs/architecture.md) for the complete system design.
 - Deterministic order book reconstruction.
 - Subscription filtering and bounded publication queues.
 - Downstream session management and client synchronization.
-- Coinbase BTC-USD, ETH-USD and SOL-USD Level 2 monitoring plus BTC-USD journal replay.
+- Concurrent Coinbase BTC-USD, ETH-USD and SOL-USD Level 2 monitoring plus BTC-USD journal replay.
 - Seeded market simulation with configurable delivery faults.
 - Checksummed binary journals and historical replay.
 - Sparse journal indexing, seeking, filtering, and playback pacing.

@@ -66,6 +66,50 @@ fn session(
     cut: bool,
     stats: &mut Stats,
 ) -> Result<()> {
+    let mut reports = 0;
+    drive(product, id, window, stats, |state, _, now, beat, peak| {
+        if !beat {
+            return Ok(false);
+        }
+        let Some(q) = state.quote(now)? else {
+            return Ok(false);
+        };
+        reports += 1;
+        let (bid, ask) = (q.bid.0.raw(), q.ask.0.raw());
+        // Preserve old diagnostics only when both prices have exact cent equivalents.
+        let cents = if bid % 1_000_000 == 0 && ask % 1_000_000 == 0 {
+            format!(
+                " bid_cents={} ask_cents={}",
+                bid / 1_000_000,
+                ask / 1_000_000
+            )
+        } else {
+            String::new()
+        };
+        println!(
+            "HEALTHY session={id} seq={} heartbeat={} updates={} book_age_us={} offset_ns={} peak_ingest_us={}{cents} bid_e8={bid} ask_e8={ask} price_dp={} product={} stream={}",
+            q.sequence,
+            q.counter,
+            q.updates,
+            q.book_age.as_micros(),
+            q.offset_ns,
+            peak.as_micros(),
+            Product::PRICE_DECIMALS,
+            q.product.id(),
+            q.feed.stream_id.raw()
+        );
+        Ok((cut && reports >= 2) || (!cut && reports >= 3 && now >= window))
+    })
+}
+
+/// The callback sees every accepted frame. Returning true retires this socket.
+pub(super) fn drive(
+    product: Product,
+    id: u64,
+    window: Duration,
+    stats: &mut Stats,
+    mut visit: impl FnMut(&mut Watch, Instant, Duration, bool, Duration) -> Result<bool>,
+) -> Result<()> {
     let mut ws = open(product)?;
     ws.send(Message::Text(BEATS.into()))?;
     let start = Instant::now();
@@ -74,7 +118,6 @@ fn session(
         FeedId::new(StreamId::new(product.monitor_stream()), SessionId::new(id)),
         product,
     );
-    let mut reports = 0;
     let mut peak = Duration::ZERO;
     loop {
         let budget = state.remaining(start.elapsed())?;
@@ -106,37 +149,7 @@ fn session(
         let beat = sample.kind == Kind::Heartbeat;
         let now = start.elapsed();
         peak = peak.max(now - arrival);
-        if !beat {
-            continue;
-        }
-        let Some(q) = state.quote(now)? else {
-            continue;
-        };
-        reports += 1;
-        let (bid, ask) = (q.bid.0.raw(), q.ask.0.raw());
-        // Preserve old diagnostics only when both prices have exact cent equivalents.
-        let cents = if bid % 1_000_000 == 0 && ask % 1_000_000 == 0 {
-            format!(
-                " bid_cents={} ask_cents={}",
-                bid / 1_000_000,
-                ask / 1_000_000
-            )
-        } else {
-            String::new()
-        };
-        println!(
-            "HEALTHY session={id} seq={} heartbeat={} updates={} book_age_us={} offset_ns={} peak_ingest_us={}{cents} bid_e8={bid} ask_e8={ask} price_dp={} product={} stream={}",
-            q.sequence,
-            q.counter,
-            q.updates,
-            q.book_age.as_micros(),
-            q.offset_ns,
-            peak.as_micros(),
-            Product::PRICE_DECIMALS,
-            q.product.id(),
-            q.feed.stream_id.raw()
-        );
-        if (cut && reports >= 2) || (!cut && reports >= 3 && now >= window) {
+        if visit(&mut state, start, now, beat, peak)? {
             state.retire();
             let _ = ws.close(None);
             return Ok(());

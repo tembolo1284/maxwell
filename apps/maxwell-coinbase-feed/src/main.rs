@@ -9,6 +9,7 @@ use std::{
 };
 use tungstenite::{Message, client_tls_with_config, protocol::WebSocketConfig};
 
+mod group;
 mod monitor;
 mod stats;
 const HOST: &str = "advanced-trade-ws.coinbase.com:443";
@@ -115,9 +116,17 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let [_, mode, id, path, rest @ ..] = args.as_slice() else {
-        return Err("expected capture|replay ID FILE or watch|drill ID SECONDS [PRODUCT] or check-product PRODUCT".into());
+        return Err("expected capture|replay ID FILE or watch|drill ID SECONDS [PRODUCT] or group ID SECONDS [drill] or check-product PRODUCT".into());
     };
     let id: u64 = id.parse()?;
+    if mode == "group" {
+        let drill = match rest {
+            [] => false,
+            [v] if v == "drill" => true,
+            _ => return Err("expected group ID SECONDS [drill]".into()),
+        };
+        return group::run(id, path.parse()?, drill);
+    }
     if matches!(mode.as_str(), "watch" | "drill") {
         let product = match rest {
             [] => Product::BtcUsd,
