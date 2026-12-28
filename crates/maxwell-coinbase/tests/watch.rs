@@ -293,8 +293,12 @@ mod products {
             row["new_quantity"] = json!("0.00000001");
             let f = b.ingest(d.to_string().as_bytes()).unwrap();
             assert_eq!((f.product, b.product()), (p, p));
+            assert_eq!(f.price_decimals(), 8);
+            assert_eq!(f.changes[0].1.price.raw(), 123_000_000);
+            let q = active(p).quote(ms(0)).unwrap().unwrap();
+            assert_eq!((q.bid.0.raw(), q.ask.0.raw()), (100_000_000, 200_000_000));
             let (price, qty) = b.best(Side::Buy).unwrap();
-            assert_eq!((price.raw(), qty.raw()), (123, 1));
+            assert_eq!((price.raw(), qty.raw()), (123_000_000, 1));
         }
     }
     #[test]

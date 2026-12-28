@@ -410,8 +410,18 @@ Both acknowledgements and every event must match the selected pair.
 In offline mode pass complete l2_data messages
 to ingest. Route control traffic separately. The first message must be
 a snapshot. Each following message advances the sequence once, even
-when it updates multiple levels. Prices use cents and sizes use hundred-millionths of the base asset.
-Zero removes a level. Any failure retires the book and requires a new
+when it updates multiple levels. Quantities use hundred-millionths of the base asset.
+Book and Watch prices now use hundred-millionths of a USD. For example,
+1.23 USD is 123000000. Migrate any raw-price consumers that assumed cents.
+The default Frame is Frame<8>. BtcUsd retains Frame<2> and cent prices
+for v1 including the original integer range and depth checksum. Keep the
+scale with extracted Price values, since the core integer has no unit tag.
+
+Product::increments pins price tick, base step and quote increment separately.
+All three spot products currently use 1000000, 1 and 1000000 respectively
+in units of 10^-8. Reject nonpositive prices, off-grid levels, overflow and
+excess nonzero precision. Redundant trailing zeroes are accepted.
+Zero quantity removes a level. Any failure retires the book and requires a new
 session and snapshot. One side may be empty.
 
 Decoder limits are 16 MiB per message, 200,000 changes per message and
@@ -466,7 +476,8 @@ Capture and replay retain the original single-subscription v1 format.
 For watch and drill, append BTC-USD (default), ETH-USD or SOL-USD
 after SECONDS. The monitor uses stream 9, 10 or 11 respectively.
 Run cargo run --release --locked -p maxwell-coinbase-feed -- watch 101 20 ETH-USD
-Each process tracks one pair. Output includes product tags. V1 capture
+Each process tracks one pair. HEALTHY reports bid_e8, ask_e8 and price_dp=8.
+Legacy bid_cents and ask_cents appear only if both conversions are exact. V1 capture
 and replay have no product field and retain the BTC-only command syntax.
 
 Pass the public Coinbase product JSON on stdin to check-product PRODUCT

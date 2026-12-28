@@ -9,10 +9,28 @@ pub enum Product {
     SolUsd,
 }
 
+/// Pinned increments in hundred-millionths of the corresponding unit.
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+pub struct Increments {
+    pub price_e8: u64,
+    pub base_e8: u64,
+    pub quote_e8: u64,
+}
+
 impl Product {
     pub const ALL: [Self; 3] = [Self::BtcUsd, Self::EthUsd, Self::SolUsd];
-    pub const PRICE_DECIMALS: usize = 2;
+    pub const PRICE_DECIMALS: usize = 8;
     pub const SIZE_DECIMALS: usize = 8;
+
+    pub const fn increments(self) -> Increments {
+        match self {
+            Self::BtcUsd | Self::EthUsd | Self::SolUsd => Increments {
+                price_e8: 1_000_000,
+                base_e8: 1,
+                quote_e8: 1_000_000,
+            },
+        }
+    }
 
     pub const fn id(self) -> &'static str {
         match self {
@@ -57,9 +75,10 @@ impl Product {
         {
             return Err(Error::Stream);
         }
-        if wire::atoms(s.price_increment, Self::PRICE_DECIMALS)? != 1
-            || wire::atoms(s.quote_increment, Self::PRICE_DECIMALS)? != 1
-            || wire::atoms(s.base_increment, Self::SIZE_DECIMALS)? != 1
+        let inc = self.increments();
+        if wire::atoms(s.price_increment, Self::PRICE_DECIMALS)? != inc.price_e8
+            || wire::atoms(s.quote_increment, Self::PRICE_DECIMALS)? != inc.quote_e8
+            || wire::atoms(s.base_increment, Self::SIZE_DECIMALS)? != inc.base_e8
         {
             return Err(Error::Decimal);
         }

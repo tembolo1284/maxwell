@@ -215,3 +215,73 @@ fn later_wrong_product_invalidates_the_whole_message() {
     assert_eq!(b.ingest(m.to_string().as_bytes()), Err(Error::Stream));
     assert_eq!(b.best(Side::Buy), None);
 }
+
+mod precision {
+    use super::*;
+    use maxwell_coinbase::{Book, Frame, Product};
+
+    #[test]
+    fn same_snapshot_two_explicit_units() {
+        let raw = start(0).to_string();
+        let mut book = Book::new(FEED, Product::BtcUsd);
+        let mut old = BtcUsd::new(FEED);
+        let a: Frame<8> = book.ingest(raw.as_bytes()).unwrap();
+        let b: Frame<2> = old.ingest(raw.as_bytes()).unwrap();
+        assert_eq!((a.price_decimals(), b.price_decimals()), (8, 2));
+        assert_eq!(a.changes[0].1.price.raw(), 4_691_799_000_000);
+        assert_eq!(b.changes[0].1.price.raw(), 4_691_799);
+        for side in [Side::Buy, Side::Sell] {
+            assert!(
+                book.levels(side)
+                    .map(|(p, q)| (p.raw(), q))
+                    .eq(old.levels(side).map(|(p, q)| (p.raw() * 1_000_000, q)))
+            );
+        }
+    }
+    #[test]
+    fn highest_cent_tick_and_max_size() {
+        let mut b = Book::new(FEED, Product::BtcUsd);
+        let s = message(
+            0,
+            "snapshot",
+            &[row("bid", "92233720368.54", "184467440737.09551615")],
+        );
+        b.ingest(s.to_string().as_bytes()).unwrap();
+        assert_eq!(
+            b.best(Side::Buy),
+            Some((Price::new(9_223_372_036_854_000_000), Quantity::MAX))
+        );
+    }
+    #[test]
+    fn invalid_later_level_retires_depth_even_on_removal() {
+        for p in Product::ALL {
+            for price in ["0", "1.00000001", "1.001", "1.000000001", "92233720368.55"] {
+                let mut b = Book::new(FEED, p);
+                let raw = |m: Value| m.to_string().replace("BTC-USD", p.id());
+                b.ingest(raw(start(0)).as_bytes()).unwrap();
+                let m = message(
+                    1,
+                    "update",
+                    &[row("bid", "46917.99", "2"), row("bid", price, "0")],
+                );
+                assert_eq!(b.ingest(raw(m).as_bytes()), Err(Error::Decimal));
+                assert!(b.best(Side::Buy).is_none() && b.best(Side::Sell).is_none());
+                assert_eq!(b.ingest(raw(start(0)).as_bytes()), Err(Error::Closed));
+            }
+        }
+    }
+    #[test]
+    fn equivalent_spellings_replace_and_delete_one_key() {
+        let mut b = Book::new(FEED, Product::BtcUsd);
+        b.ingest(start(0).to_string().as_bytes()).unwrap();
+        for (n, price, size) in [(1, "46917.99000000", "0.00000001"), (2, "46917.99", "0")] {
+            let m = message(n, "update", &[row("bid", price, size)]);
+            b.ingest(m.to_string().as_bytes()).unwrap();
+            if n == 1 {
+                assert_eq!(b.levels(Side::Buy).count(), 2);
+                assert_eq!(b.best(Side::Buy).unwrap().1, Quantity::ONE);
+            }
+        }
+        assert_eq!(b.best(Side::Buy).unwrap().0.raw(), 4_691_700_000_000);
+    }
+}

@@ -76,7 +76,34 @@ pub(super) fn time(text: &str) -> Result<ExchangeTimestamp, Error> {
     ))
 }
 
-pub(super) fn decode(feed: FeedId, product: Product, raw: &[u8]) -> Result<Frame, Error> {
+/// Zero size is a removal and still requires an aligned price.
+fn level<const DP: usize>(
+    p: &str,
+    q: &str,
+    tick: u64,
+    step: u64,
+) -> Result<(Price, Quantity), Error> {
+    let price = atoms(p, DP)?;
+    let size = atoms(q, Product::SIZE_DECIMALS)?;
+    if price == 0
+        || tick == 0
+        || step == 0
+        || !price.is_multiple_of(tick)
+        || !size.is_multiple_of(step)
+    {
+        return Err(Error::Decimal);
+    }
+    Ok((
+        Price::new(i64::try_from(price).map_err(|_| Error::Decimal)?),
+        Quantity::new(size),
+    ))
+}
+
+pub(super) fn decode<const DP: usize>(
+    feed: FeedId,
+    product: Product,
+    raw: &[u8],
+) -> Result<Frame<DP>, Error> {
     if raw.len() > 16 * 1024 * 1024 {
         return Err(Error::Capacity);
     }
@@ -88,6 +115,15 @@ pub(super) fn decode(feed: FeedId, product: Product, raw: &[u8]) -> Result<Frame
     if snapshot && msg.events.len() != 1 {
         return Err(Error::Snapshot);
     }
+    let (tick, step) = match DP {
+        // Freeze the v1 grid independently of future spot specification changes.
+        2 if product == Product::BtcUsd => (1, 1),
+        Product::PRICE_DECIMALS => {
+            let inc = product.increments();
+            (inc.price_e8, inc.base_e8)
+        }
+        _ => return Err(Error::Decimal),
+    };
     let mut changes = Vec::new();
     for event in msg.events {
         if event.product_id != product.id() {
@@ -105,16 +141,12 @@ pub(super) fn decode(feed: FeedId, product: Product, raw: &[u8]) -> Result<Frame
                 "offer" => Side::Sell,
                 _ => return Err(Error::Schema),
             };
-            let cents = i64::try_from(atoms(row.price_level, Product::PRICE_DECIMALS)?)
-                .map_err(|_| Error::Decimal)?;
-            if cents == 0 {
-                return Err(Error::Decimal);
-            }
+            let (price, quantity) = level::<DP>(row.price_level, row.new_quantity, tick, step)?;
             changes.push((
                 time(row.event_time)?,
                 PriceLevelUpdated {
-                    price: Price::new(cents),
-                    quantity: Quantity::new(atoms(row.new_quantity, Product::SIZE_DECIMALS)?),
+                    price,
+                    quantity,
                     order_count: None,
                     side,
                 },
@@ -131,7 +163,11 @@ pub(super) fn decode(feed: FeedId, product: Product, raw: &[u8]) -> Result<Frame
     })
 }
 
-pub(super) fn ack(feed: FeedId, product: Product, raw: &[u8]) -> Result<Frame, Error> {
+pub(super) fn ack<const DP: usize>(
+    feed: FeedId,
+    product: Product,
+    raw: &[u8],
+) -> Result<Frame<DP>, Error> {
     type Extra = std::collections::BTreeMap<String, serde::de::IgnoredAny>;
     #[derive(Deserialize)]
     struct Ack {
@@ -172,4 +208,41 @@ pub(super) fn ack(feed: FeedId, product: Product, raw: &[u8]) -> Result<Frame, E
         snapshot: false,
         changes: Vec::new(),
     })
+}
+
+#[cfg(test)]
+mod precision {
+    use super::*;
+
+    #[test]
+    fn fractional_grid_uses_all_eight_places() {
+        let parse = |p| level::<8>(p, "0.00000001", 1, 1).map(|v| v.0.raw());
+        assert_eq!(parse("0.00000001"), Ok(1));
+        assert_eq!(parse("1.2345678900"), Ok(123_456_789));
+        assert_eq!(parse("92233720368.54775807"), Ok(i64::MAX));
+        for p in [
+            "0",
+            "-1",
+            "1e-8",
+            "1.234567891",
+            "92233720368.54775808",
+            "184467440737.09551616",
+        ] {
+            assert_eq!(parse(p), Err(Error::Decimal));
+        }
+    }
+    #[test]
+    fn tick_and_lot_are_independent() {
+        let parse = |p, q| level::<8>(p, q, 25, 3);
+        assert_eq!(
+            parse("0.00000075", "0.00000006"),
+            Ok((Price::new(75), Quantity::new(6)))
+        );
+        assert_eq!(parse("0.00000075", "0").unwrap().1.raw(), 0);
+        assert_eq!(parse("0.00000076", "0"), Err(Error::Decimal));
+        assert_eq!(parse("0.00000075", "0.00000005"), Err(Error::Decimal));
+        for (tick, step) in [(0, 1), (1, 0)] {
+            assert_eq!(level::<8>("1", "0", tick, step), Err(Error::Decimal));
+        }
+    }
 }

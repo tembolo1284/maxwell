@@ -746,6 +746,28 @@ Mitigation:
 Do not delay the initial cloud deployment until every
 advanced production feature is complete.
 
+### Coinbase market data sequence
+
+- 01 to 07 implemented BTC v1 replay and independent BTC, ETH and SOL spot monitors.
+- 08 implements eight-decimal spot price and size units with pinned increments.
+- 09 will run concurrent books with independent recovery and a freshness check
+  across products. Retiring one must leave the others running.
+- 10 will add versioned multi-product journals with recorded units and replay
+  equivalence checks. Keep v1 cent checksums readable.
+- 11 will publish normalized observations with product, scale, sequence,
+  session, timestamps and invalidation events.
+- 12 will measure sustained load, memory bounds, reconnects and tail latency.
+- 13 will add read-only dated futures with contract identifiers, multipliers,
+  tick and lot rules, expiry, settlement and rollover.
+- 14 will add perpetuals with separate mark, index and funding observations,
+  including funding intervals, effective times and stale-data checks.
+- 15 will align spot and derivative observations for basis and carry research
+  in Dirac and FerrumQuant. Reject stale or mismatched legs.
+
+Coordinate contract identifiers and units with Pauli and RiskRT after
+BTC sell and ETH and SOL spot onboarding. Maxwell owns market data only.
+Margin, approval and order submission stay outside the feed adapter.
+
 ## 21. Engineering Handover Requirements
 
 Each completed workstream should provide:

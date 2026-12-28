@@ -113,16 +113,26 @@ fn session(
             continue;
         };
         reports += 1;
+        let (bid, ask) = (q.bid.0.raw(), q.ask.0.raw());
+        // Preserve old diagnostics only when both prices have exact cent equivalents.
+        let cents = if bid % 1_000_000 == 0 && ask % 1_000_000 == 0 {
+            format!(
+                " bid_cents={} ask_cents={}",
+                bid / 1_000_000,
+                ask / 1_000_000
+            )
+        } else {
+            String::new()
+        };
         println!(
-            "HEALTHY session={id} seq={} heartbeat={} updates={} book_age_us={} offset_ns={} peak_ingest_us={} bid_cents={} ask_cents={} product={} stream={}",
+            "HEALTHY session={id} seq={} heartbeat={} updates={} book_age_us={} offset_ns={} peak_ingest_us={}{cents} bid_e8={bid} ask_e8={ask} price_dp={} product={} stream={}",
             q.sequence,
             q.counter,
             q.updates,
             q.book_age.as_micros(),
             q.offset_ns,
             peak.as_micros(),
-            q.bid.0.raw(),
-            q.ask.0.raw(),
+            Product::PRICE_DECIMALS,
             q.product.id(),
             q.feed.stream_id.raw()
         );

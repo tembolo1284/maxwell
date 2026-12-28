@@ -8,7 +8,7 @@ use maxwell_sequencer::{SequenceTracker, SequencerError};
 use std::collections::BTreeMap;
 
 mod product;
-pub use product::Product;
+pub use product::{Increments, Product};
 pub mod watch;
 mod wire;
 
@@ -32,15 +32,28 @@ impl std::fmt::Display for Error {
 }
 impl std::error::Error for Error {}
 
+/// The price scale is part of the frame type. Quantities always have eight decimals.
+///
+/// ```compile_fail
+/// use maxwell_coinbase::Frame;
+/// fn live(v1: Frame<2>) -> Frame<8> { v1 }
+/// ```
+///
 /// A sequence identifies the entire message. Changes retain wire order and event time.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Frame {
+pub struct Frame<const DP: usize = { Product::PRICE_DECIMALS }> {
     pub product: Product,
     pub feed: FeedId,
     pub sequence: SequenceNumber,
     pub timestamp: ExchangeTimestamp,
     pub snapshot: bool,
     pub changes: Vec<(ExchangeTimestamp, PriceLevelUpdated)>,
+}
+
+impl<const DP: usize> Frame<DP> {
+    pub const fn price_decimals(&self) -> usize {
+        DP
+    }
 }
 
 #[derive(Default)]
@@ -52,13 +65,13 @@ struct Depth {
 }
 
 /// BTC-only compatibility API for v1 journals.
-pub struct BtcUsd(Book);
+pub struct BtcUsd(Book<2>);
 impl BtcUsd {
     pub fn new(feed: FeedId) -> Self {
-        Self(Book::new(feed, Product::BtcUsd))
+        Self(Book::bind(feed, Product::BtcUsd, false))
     }
     pub fn public(feed: FeedId) -> Self {
-        Self(Book::public(feed, Product::BtcUsd))
+        Self(Book::bind(feed, Product::BtcUsd, true))
     }
     pub fn acknowledged(&self) -> bool {
         self.0.acknowledged()
@@ -69,13 +82,14 @@ impl BtcUsd {
     pub fn best(&self, side: Side) -> Option<(Price, Quantity)> {
         self.0.best(side)
     }
-    pub fn ingest(&mut self, raw: &[u8]) -> Result<Frame, Error> {
+    pub fn ingest(&mut self, raw: &[u8]) -> Result<Frame<2>, Error> {
         self.0.ingest(raw)
     }
 }
 
 /// One immutable product binding and one sequence domain.
-pub struct Book {
+/// Public constructors use eight price decimals. Only BtcUsd uses cents.
+pub struct Book<const DP: usize = { Product::PRICE_DECIMALS }> {
     product: Product,
     feed: FeedId,
     public: bool,
@@ -83,23 +97,26 @@ pub struct Book {
 }
 
 impl Book {
-    pub fn product(&self) -> Product {
-        self.product
-    }
     pub fn new(feed: FeedId, product: Product) -> Self {
-        Self {
-            product,
-            feed,
-            public: false,
-            depth: Some(Depth::default()),
-        }
+        Self::bind(feed, product, false)
     }
 
     /// One public level2 subscription with a sequenced acknowledgement.
     pub fn public(feed: FeedId, product: Product) -> Self {
+        Self::bind(feed, product, true)
+    }
+}
+
+impl<const DP: usize> Book<DP> {
+    pub fn product(&self) -> Product {
+        self.product
+    }
+    fn bind(feed: FeedId, product: Product, public: bool) -> Self {
         Self {
-            public: true,
-            ..Self::new(feed, product)
+            product,
+            feed,
+            public,
+            depth: Some(Depth::default()),
         }
     }
 
@@ -127,7 +144,7 @@ impl Book {
 
     /// Public mode also accepts one acknowledgement with no changes. An error drops the entire book.
     /// Start a fresh instance and session with a new snapshot to recover.
-    pub fn ingest(&mut self, raw: &[u8]) -> Result<Frame, Error> {
+    pub fn ingest(&mut self, raw: &[u8]) -> Result<Frame<DP>, Error> {
         self.ingest_with(raw, None)
     }
 
@@ -135,7 +152,7 @@ impl Book {
         &mut self,
         raw: &[u8],
         controls: Option<&mut watch::Controls>,
-    ) -> Result<Frame, Error> {
+    ) -> Result<Frame<DP>, Error> {
         let mut depth = self.depth.take().ok_or(Error::Closed)?;
         let frame = match wire::decode(self.feed, self.product, raw) {
             Err(Error::Schema) if self.public && !depth.ack && raw.len() <= 4096 => {

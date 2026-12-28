@@ -102,11 +102,15 @@ fn main() -> Result<()> {
         let mut data = Vec::new();
         io::stdin().take(65537).read_to_end(&mut data)?;
         product.check_metadata(&data)?;
+        let inc = product.increments();
         println!(
-            "PRODUCT id={name} stream={} price_dp={} size_dp={}",
+            "PRODUCT id={name} stream={} price_dp={} size_dp={} tick_e8={} base_step_e8={} quote_step_e8={}",
             product.monitor_stream(),
             Product::PRICE_DECIMALS,
-            Product::SIZE_DECIMALS
+            Product::SIZE_DECIMALS,
+            inc.price_e8,
+            inc.base_e8,
+            inc.quote_e8
         );
         return Ok(());
     }

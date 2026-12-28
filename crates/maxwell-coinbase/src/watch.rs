@@ -43,12 +43,12 @@ pub(super) struct Controls {
 }
 
 impl Controls {
-    pub(super) fn decode(
+    pub(super) fn decode<const DP: usize>(
         &mut self,
         feed: FeedId,
         product: Product,
         raw: &[u8],
-    ) -> Result<Frame, Error> {
+    ) -> Result<Frame<DP>, Error> {
         let (seq, stamp) = if !self.both {
             let m: Envelope<Ack> = serde_json::from_slice(raw).map_err(|_| Error::Schema)?;
             let [a] = m.events;
@@ -124,6 +124,7 @@ pub struct Observation {
 }
 
 #[derive(Debug)]
+/// Both sides use eight decimals for price and base size, including Watch::new.
 pub struct Quote {
     pub product: Product,
     pub feed: FeedId,
