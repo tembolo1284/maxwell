@@ -17,6 +17,7 @@ fn snapshot_cost_and_control_traffic_stay_out_of_updates() {
         (Kind::Heartbeat, 0, 50),
     ] {
         s.record(
+            10_000_000_000,
             sample(kind, n, 0),
             Duration::ZERO,
             Duration::from_micros(us),
@@ -42,6 +43,7 @@ fn signed_bounds_and_independent_channels() {
     let mut s = Stats::new();
     for offset in [1 - ZERO, -1_200_000, ZERO - 1] {
         s.record(
+            10_000_000_000,
             sample(Kind::Update, 1, offset),
             Duration::ZERO,
             Duration::ZERO,
@@ -79,6 +81,7 @@ fn jitter_resets_and_counts_early_and_late() {
         let mut s = Stats::new();
         for ms in [100, 1099, 2101] {
             s.record(
+                10_000_000_000,
                 sample(Kind::Heartbeat, 0, 0),
                 Duration::from_millis(ms),
                 Duration::ZERO,

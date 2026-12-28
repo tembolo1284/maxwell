@@ -3,6 +3,7 @@ use maxwell_coinbase::watch::{Kind, Observation};
 use maxwell_metrics::Histogram;
 use std::time::{Duration, Instant};
 
+mod stamps;
 type Timing = Histogram<864>;
 type Offset = Histogram<6001>;
 const ZERO: i128 = 3_000_000_000;
@@ -64,6 +65,7 @@ impl Run {
 }
 
 pub struct Stats {
+    stamps: stamps::Audit,
     pub start: Option<Instant>,
     frames: u64,
     changes: u64,
@@ -95,6 +97,7 @@ fn rate(n: u64, elapsed: u64) -> f64 {
 impl Stats {
     pub fn new() -> Self {
         Self {
+            stamps: stamps::Audit::default(),
             start: None,
             frames: 0,
             changes: 0,
@@ -124,7 +127,8 @@ impl Stats {
     fn alert(&self) -> bool {
         self.peak >= 10_000_000 || self.backsteps != 0
     }
-    pub fn record(&mut self, s: Observation, at: Duration, cost: Duration) {
+    pub fn record(&mut self, wall: u64, s: Observation, at: Duration, cost: Duration) {
+        self.stamps.observe(wall, s);
         self.frames += 1;
         let offset = (s.offset_ns + ZERO) as u64;
         match s.kind {
@@ -148,6 +152,7 @@ impl Stats {
     }
     pub fn report(&self, id: u64, status: &str) {
         let dt = self.start.map_or(0, |t| ns(t.elapsed()));
+        self.stamps.report(id);
         let updates = self.update.count();
         eprintln!(
             "SESSION session={id} status={status} elapsed_ns={dt} frames={} acks={} snapshot_levels={} updates={updates} changes={} beats={} frames_s={:.2} updates_s={:.2} changes_s={:.2} drift_ns={} peak_drift_ns={} wall_backsteps={} clock_alert={}",

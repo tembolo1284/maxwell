@@ -90,7 +90,7 @@ fn session(id: u64, window: Duration, cut: bool, stats: &mut Stats) -> Result<()
         let cost = begin.elapsed();
         stats.clock(arrival, wall);
         let sample = result?;
-        stats.record(sample, arrival, cost);
+        stats.record(wall, sample, arrival, cost);
         let beat = sample.kind == Kind::Heartbeat;
         let now = start.elapsed();
         peak = peak.max(now - arrival);

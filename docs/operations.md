@@ -686,6 +686,8 @@ a newer journal or protocol format.
 
 ## 24. Related Documentation
 
+- [Coinbase clock diagnostics](coinbase-clock.md)
+
 - [Quick Start](quick_start.md)
 - [Architecture](architecture.md)
 - [Testing](testing.md)
