@@ -504,6 +504,34 @@ Monotonic time drives expiry. Heartbeats never refresh depth.
 Monitor output is diagnostic only. It does not write journals, publish
 downstream or send orders. Discard prior quotes on retirement.
 
+### Group journal v2
+
+Run the release maxwell-coinbase-feed binary with
+**capture-group ID SECONDS FILE [drill]** for 8 to 60 seconds.
+Use **replay-group ID FILE** offline. Both print BOOK and all bid and
+ask levels in E8 units for each session in header order. The times and
+sequence refer to the last accepted frame, which can be a heartbeat.
+These are independent closing books. They do not represent simultaneous quotes.
+
+The recorder buffers at most 8192 messages and 64 MiB of encoded data.
+A worker fault aborts capture. Only a planned ETH restart is supported.
+After a healthy run, replay must match every live level before exclusive
+file creation and sync. A crash can lose the run or leave a partial file.
+Replay rejects incomplete files. CRC32C detects accidental corruption.
+
+All integers are little endian. MXCBL2, byte 2, session count (3 or 4)
+and u64 ID precede 45-byte rows for BTC, ETH, SOL and optional new ETH.
+Rows hold seven product bytes, u32 stream, u64 session (ID plus 0, 3, 6
+or 4), two decimal-count bytes and u64 tick, base and quote steps.
+In append order each record has a zero-based row byte, terminal byte
+(0 or 1), u32 length, u64 session elapsed ns, u64 receive Unix ns and
+unchanged JSON including sequence and exchange time. A terminal frame
+closes its row. The new ETH row starts only after the old one closes.
+Three u32 fields finish the file with count, closing depth CRC32C and
+CRC32C of all preceding bytes. The depth checksum covers each product,
+session, sequence, receive and exchange times, then descending bids and
+ascending asks with counts and price/quantity pairs, all numbers 64-bit.
+
 ### Concurrent spot health
 
 Run cargo run --release --locked -p maxwell-coinbase-feed -- group 100 20 drill
@@ -672,7 +700,7 @@ and playback.
 | filter | Record selection |
 | replay | Playback orchestration |
 | recorder | Recording lifecycle |
-| coinbase | BTC-USD L2 recording and full-depth replay (.mxl2) |
+| coinbase | BTC v1 and grouped spot v2 recording and full-depth replay |
 | stats | Recording and replay statistics |
 
 ### Capabilities

@@ -9,6 +9,8 @@ use std::{
 };
 use tungstenite::{Message, client_tls_with_config, protocol::WebSocketConfig};
 
+use maxwell_replay::coinbase::tape;
+type Log<'a> = Option<&'a std::sync::Mutex<tape::Tape>>;
 mod group;
 mod monitor;
 mod stats;
@@ -94,6 +96,21 @@ fn capture(j: Journal, path: &str) -> Result<Snapshot> {
     Ok(snapshot)
 }
 
+fn capture_group(id: u64, seconds: u64, path: &str, drill: bool) -> Result<Vec<tape::Depth>> {
+    if !(8..=60).contains(&seconds) {
+        return Err("expected 8..60 seconds".into());
+    }
+    if std::path::Path::new(path).try_exists()? {
+        return Err("destination exists".into());
+    }
+    let log = std::sync::Mutex::new(tape::Tape::new(id, drill)?);
+    group::run(id, seconds, drill, Some(&log))?;
+    Ok(log
+        .into_inner()
+        .map_err(|_| "recorder poisoned")?
+        .save(path)?)
+}
+
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     if let [_, mode, name] = args.as_slice()
@@ -116,16 +133,51 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let [_, mode, id, path, rest @ ..] = args.as_slice() else {
-        return Err("expected capture|replay ID FILE or watch|drill ID SECONDS [PRODUCT] or group ID SECONDS [drill] or check-product PRODUCT".into());
+        return Err("expected capture|replay ID FILE or watch|drill ID SECONDS [PRODUCT] or group ID SECONDS [drill] or check-product PRODUCT or capture-group ID SECONDS FILE [drill] or replay-group ID FILE".into());
     };
     let id: u64 = id.parse()?;
+    if matches!(mode.as_str(), "capture-group" | "replay-group") {
+        let books = match (mode.as_str(), rest) {
+            ("replay-group", []) => tape::replay(id, path)?,
+            ("capture-group", [file]) => capture_group(id, path.parse()?, file, false)?,
+            ("capture-group", [file, v]) if v == "drill" => {
+                capture_group(id, path.parse()?, file, true)?
+            }
+            _ => {
+                return Err(
+                    "expected capture-group ID SECONDS FILE [drill] or replay-group ID FILE".into(),
+                );
+            }
+        };
+        let mut out = io::BufWriter::new(io::stdout().lock());
+        for b in books {
+            writeln!(
+                out,
+                "BOOK product={} session={} sequence={} receive_ns={} exchange_ns={} bids={} asks={}",
+                b.product.id(),
+                b.session,
+                b.sequence,
+                b.receive_ns,
+                b.exchange_ns,
+                b.bids.len(),
+                b.asks.len()
+            )?;
+            for (side, levels) in [("bid", b.bids), ("ask", b.asks)] {
+                for (p, q) in levels {
+                    writeln!(out, "{side} {} {}", p.raw(), q.raw())?;
+                }
+            }
+        }
+        out.flush()?;
+        return Ok(());
+    }
     if mode == "group" {
         let drill = match rest {
             [] => false,
             [v] if v == "drill" => true,
             _ => return Err("expected group ID SECONDS [drill]".into()),
         };
-        return group::run(id, path.parse()?, drill);
+        return group::run(id, path.parse()?, drill, None);
     }
     if matches!(mode.as_str(), "watch" | "drill") {
         let product = match rest {

@@ -67,39 +67,46 @@ fn session(
     stats: &mut Stats,
 ) -> Result<()> {
     let mut reports = 0;
-    drive(product, id, window, stats, |state, _, now, beat, peak| {
-        if !beat {
-            return Ok(false);
-        }
-        let Some(q) = state.quote(now)? else {
-            return Ok(false);
-        };
-        reports += 1;
-        let (bid, ask) = (q.bid.0.raw(), q.ask.0.raw());
-        // Preserve old diagnostics only when both prices have exact cent equivalents.
-        let cents = if bid % 1_000_000 == 0 && ask % 1_000_000 == 0 {
-            format!(
-                " bid_cents={} ask_cents={}",
-                bid / 1_000_000,
-                ask / 1_000_000
-            )
-        } else {
-            String::new()
-        };
-        println!(
-            "HEALTHY session={id} seq={} heartbeat={} updates={} book_age_us={} offset_ns={} peak_ingest_us={}{cents} bid_e8={bid} ask_e8={ask} price_dp={} product={} stream={}",
-            q.sequence,
-            q.counter,
-            q.updates,
-            q.book_age.as_micros(),
-            q.offset_ns,
-            peak.as_micros(),
-            Product::PRICE_DECIMALS,
-            q.product.id(),
-            q.feed.stream_id.raw()
-        );
-        Ok((cut && reports >= 2) || (!cut && reports >= 3 && now >= window))
-    })
+    drive(
+        product,
+        id,
+        window,
+        stats,
+        None,
+        |state, _, now, beat, peak| {
+            if !beat {
+                return Ok(false);
+            }
+            let Some(q) = state.quote(now)? else {
+                return Ok(false);
+            };
+            reports += 1;
+            let (bid, ask) = (q.bid.0.raw(), q.ask.0.raw());
+            // Preserve old diagnostics only when both prices have exact cent equivalents.
+            let cents = if bid % 1_000_000 == 0 && ask % 1_000_000 == 0 {
+                format!(
+                    " bid_cents={} ask_cents={}",
+                    bid / 1_000_000,
+                    ask / 1_000_000
+                )
+            } else {
+                String::new()
+            };
+            println!(
+                "HEALTHY session={id} seq={} heartbeat={} updates={} book_age_us={} offset_ns={} peak_ingest_us={}{cents} bid_e8={bid} ask_e8={ask} price_dp={} product={} stream={}",
+                q.sequence,
+                q.counter,
+                q.updates,
+                q.book_age.as_micros(),
+                q.offset_ns,
+                peak.as_micros(),
+                Product::PRICE_DECIMALS,
+                q.product.id(),
+                q.feed.stream_id.raw()
+            );
+            Ok((cut && reports >= 2) || (!cut && reports >= 3 && now >= window))
+        },
+    )
 }
 
 /// The callback sees every accepted frame. Returning true retires this socket.
@@ -108,6 +115,7 @@ pub(super) fn drive(
     id: u64,
     window: Duration,
     stats: &mut Stats,
+    log: super::Log<'_>,
     mut visit: impl FnMut(&mut Watch, Instant, Duration, bool, Duration) -> Result<bool>,
 ) -> Result<()> {
     let mut ws = open(product)?;
@@ -149,7 +157,28 @@ pub(super) fn drive(
         let beat = sample.kind == Kind::Heartbeat;
         let now = start.elapsed();
         peak = peak.max(now - arrival);
-        if visit(&mut state, start, now, beat, peak)? {
+        let done = visit(&mut state, start, now, beat, peak)?;
+        if let Some(log) = log {
+            let end = if done {
+                Some(super::tape::Depth::capture(
+                    &mut state,
+                    now,
+                    wall,
+                    sample.offset_ns,
+                )?)
+            } else {
+                None
+            };
+            log.lock().map_err(|_| "recorder poisoned")?.push(
+                product,
+                id,
+                arrival,
+                wall,
+                text.as_bytes(),
+                end,
+            )?;
+        }
+        if done {
             state.retire();
             let _ = ws.close(None);
             return Ok(());

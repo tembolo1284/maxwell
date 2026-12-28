@@ -61,7 +61,7 @@ results.
 | maxwell-metrics | Implemented |
 | maxwell-planck | Implemented, translation only |
 | maxwell-coinbase | BTC, ETH and SOL USD spot books with product-bound sequencing |
-| maxwell-coinbase-feed | Concurrent BTC, ETH and SOL spot monitoring, bounded recovery and BTC-USD journal v1. |
+| maxwell-coinbase-feed | Concurrent BTC, ETH and SOL spot monitoring, bounded recovery, v1 and v2 journals. |
 | maxwell-server | Implemented |
 | maxwell-simulator | Implemented |
 | maxwell-replay | Implemented |
@@ -752,8 +752,8 @@ advanced production feature is complete.
 - 08 implements eight-decimal spot price and size units with pinned increments.
 - 09 runs three concurrent spot books with independent recovery and a shared
   freshness check. The ETH drill tests continuity of BTC and SOL.
-- 10 will add versioned multi-product journals with recorded units and replay
-  equivalence checks. Keep v1 cent checksums readable.
+- 10 records grouped spot v2 sessions with explicit units and full-depth
+  replay checks. The BTC v1 cent format remains readable.
 - 11 will publish normalized observations with product, scale, sequence,
   session, timestamps and invalidation events.
 - 12 will measure sustained load, memory bounds, reconnects and tail latency.

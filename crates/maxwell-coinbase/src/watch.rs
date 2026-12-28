@@ -247,6 +247,11 @@ impl Watch {
         })
     }
 
+    /// Full depth is accessible only while a two-sided quote is fresh.
+    pub fn depth_at(&mut self, now: Duration) -> Result<Option<(Quote, &Book)>, Fault> {
+        Ok(self.quote(now)?.zip(self.book.as_ref()))
+    }
+
     pub fn quote(&mut self, now: Duration) -> Result<Option<Quote>, Fault> {
         self.check(now)?;
         let b = self.book.as_ref().ok_or(Fault::Closed)?;

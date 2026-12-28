@@ -63,7 +63,13 @@ impl Drop for Slot<'_> {
     }
 }
 
-fn worker(board: &Mutex<Board>, i: usize, first: u64, window: Duration) -> bool {
+fn worker(
+    board: &Mutex<Board>,
+    i: usize,
+    first: u64,
+    window: Duration,
+    log: super::Log<'_>,
+) -> bool {
     let product = Product::ALL[i];
     let mut totals = Run::default();
     let mut ok = false;
@@ -79,6 +85,7 @@ fn worker(board: &Mutex<Board>, i: usize, first: u64, window: Duration) -> bool 
             id,
             window,
             &mut stats,
+            log,
             |watch, start, now, _, _| {
                 // Preserve both original deadlines, including positive exchange lag.
                 let until = start + now + watch.remaining(now)?;
@@ -103,6 +110,9 @@ fn worker(board: &Mutex<Board>, i: usize, first: u64, window: Duration) -> bool 
         stats.report(id, label, product.id());
         if let Err(e) = result {
             eprintln!("RETIRED product={} session={id} reason={e}", product.id());
+            if log.is_some() {
+                break;
+            }
         } else if !cut {
             ok = stop;
             break;
@@ -136,7 +146,13 @@ impl Readiness {
     }
 }
 
-fn sample(board: &Mutex<Board>, start: Instant, window: Duration, drill: bool) -> Result<bool> {
+fn sample(
+    board: &Mutex<Board>,
+    start: Instant,
+    window: Duration,
+    drill: bool,
+    mut out: impl Write,
+) -> Result<bool> {
     let mut state = Readiness::default();
     loop {
         let (now, view, retired, stable) = {
@@ -152,7 +168,7 @@ fn sample(board: &Mutex<Board>, start: Instant, window: Duration, drill: bool) -
         let elapsed = now.duration_since(start);
         let [btc, eth, sol] = view.map(render);
         writeln!(
-            io::stdout(),
+            out,
             "GROUP ms={} ready={} retired={} BTC-USD={btc} ETH-USD={eth} SOL-USD={sol}",
             elapsed.as_millis(),
             view.iter().all(Option::is_some),
@@ -167,7 +183,7 @@ fn sample(board: &Mutex<Board>, start: Instant, window: Duration, drill: bool) -
     }
 }
 
-pub(super) fn run(first: u64, seconds: u64, drill: bool) -> Result<()> {
+pub(super) fn run(first: u64, seconds: u64, drill: bool, log: super::Log<'_>) -> Result<()> {
     if !(8..=1800).contains(&seconds) {
         return Err("expected 8..1800 seconds".into());
     }
@@ -176,13 +192,19 @@ pub(super) fn run(first: u64, seconds: u64, drill: bool) -> Result<()> {
     let board = &Mutex::new(Board::default());
     let start = Instant::now();
     let ok = thread::scope(|scope| -> Result<bool> {
-        let handles = [0, 1, 2].map(|i| scope.spawn(move || worker(board, i, first, window)));
-        let status = sample(board, start, window, drill);
+        let handles = [0, 1, 2].map(|i| scope.spawn(move || worker(board, i, first, window, log)));
+        let status = if log.is_some() {
+            sample(board, start, window, drill, io::sink())
+        } else {
+            sample(board, start, window, drill, io::stdout())
+        };
         board.lock().unwrap().shutdown();
         let joined = handles.map(|h| h.join().unwrap_or(false));
         Ok(status? && joined == [true; 3])
     })?;
-    println!("GROUP_END ready=false ok={ok}");
+    if log.is_none() {
+        println!("GROUP_END ready=false ok={ok}");
+    }
     if !ok {
         return Err("group did not finish healthy".into());
     }

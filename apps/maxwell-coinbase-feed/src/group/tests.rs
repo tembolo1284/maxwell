@@ -91,7 +91,7 @@ fn recovery_requires_a_new_readiness_interval() {
 #[test]
 fn invalid_windows_and_session_overflow_fail_before_connect() {
     for (first, seconds) in [(1, 7), (1, 1801), (u64::MAX - 7, 8)] {
-        assert!(run(first, seconds, true).is_err());
+        assert!(run(first, seconds, true, None).is_err());
     }
 }
 #[test]

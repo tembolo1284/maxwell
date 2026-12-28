@@ -1,4 +1,4 @@
-//! BTC-USD Level 2 journals. One intact WebSocket message per record.
+//! BTC-USD v1 and grouped spot v2 journals. One intact WebSocket message per record.
 //! Public samples also retain the sequenced subscription acknowledgement.
 
 use crate::config::MAX_PAYLOAD_BYTES;
@@ -311,6 +311,8 @@ fn check_len(actual: usize) -> Result<()> {
     }
     Ok(())
 }
+
+pub mod tape;
 
 #[cfg(test)]
 mod tests;

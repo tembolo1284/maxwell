@@ -38,7 +38,7 @@ See [Architecture](docs/architecture.md) for the complete system design.
 - Deterministic order book reconstruction.
 - Subscription filtering and bounded publication queues.
 - Downstream session management and client synchronization.
-- Concurrent Coinbase BTC-USD, ETH-USD and SOL-USD Level 2 monitoring plus BTC-USD journal replay.
+- Concurrent Coinbase BTC-USD, ETH-USD and SOL-USD Level 2 monitoring and full-depth group replay.
 - Seeded market simulation with configurable delivery faults.
 - Checksummed binary journals and historical replay.
 - Sparse journal indexing, seeking, filtering, and playback pacing.
@@ -65,7 +65,7 @@ interoperability adapters and five applications.
 | `maxwell-server` | Integrated market data processing |
 | `maxwell-simulator` | Deterministic synthetic market generation |
 | `maxwell-replay` | Historical recording and playback |
-| `maxwell-coinbase-feed` | USD spot feed health, latency and BTC-USD capture and replay |
+| `maxwell-coinbase-feed` | USD spot health, latency, BTC v1 and group v2 journals |
 | `maxwell-cli` | Operational commands and diagnostics |
 
 See the [Crate Reference](docs/crates.md) for all workspace packages.
