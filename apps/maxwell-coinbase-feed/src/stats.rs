@@ -73,6 +73,8 @@ pub struct Stats {
     acks: u64,
     snapshot: Timing,
     update: Timing,
+    submit: Timing,
+    peak_queue: usize,
     jitter: Timing,
     data_offset: Box<Offset>,
     beat_offset: Box<Offset>,
@@ -105,6 +107,8 @@ impl Stats {
             acks: 0,
             snapshot: timing(),
             update: timing(),
+            submit: timing(),
+            peak_queue: 0,
             jitter: timing(),
             data_offset: offsets(),
             beat_offset: offsets(),
@@ -115,6 +119,10 @@ impl Stats {
             drift: 0,
             peak: 0,
         }
+    }
+    pub fn submitted(&mut self, elapsed: Duration, pending: usize) {
+        self.submit.record(ns(elapsed));
+        self.peak_queue = self.peak_queue.max(pending);
     }
     pub fn clock(&mut self, at: Duration, wall: u64) {
         let delta = i128::from(wall) - at.as_nanos() as i128;
@@ -153,6 +161,17 @@ impl Stats {
     pub fn report(&self, id: u64, status: &str, product: &str) {
         let dt = self.start.map_or(0, |t| ns(t.elapsed()));
         self.stamps.report(id, product);
+        if !self.submit.is_empty() {
+            eprintln!(
+                "FLOW session={id} product={product} peak_queue={} capacity={}",
+                self.peak_queue,
+                super::output::CAP
+            );
+            eprintln!(
+                "{} product={product}",
+                dist(id, "submit_ns", &self.submit, 0)
+            );
+        }
         let updates = self.update.count();
         eprintln!(
             "SESSION session={id} status={status} elapsed_ns={dt} frames={} acks={} snapshot_levels={} updates={updates} changes={} beats={} frames_s={:.2} updates_s={:.2} changes_s={:.2} drift_ns={} peak_drift_ns={} wall_backsteps={} clock_alert={} product={product}",

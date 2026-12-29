@@ -125,3 +125,18 @@ fn run_counts_and_rate_units() {
     assert_eq!(rate(7, 0), 0.0);
     assert_eq!(rate(7, 2000000000), 3.5);
 }
+
+#[test]
+fn queue_peak_and_submit_time_are_per_session() {
+    let mut s = Stats::new();
+    for n in [1, 5, 2] {
+        s.submitted(Duration::from_nanos(n), n as usize)
+    }
+    assert_eq!(
+        (s.peak_queue, s.submit.count(), s.submit.max()),
+        (5, 3, Some(5))
+    );
+    assert!(s.update.is_empty());
+    let other = Stats::new();
+    assert_eq!((other.peak_queue, other.submit.count()), (0, 0));
+}

@@ -756,7 +756,8 @@ advanced production feature is complete.
   replay checks. The BTC v1 cent format remains readable.
 - 11 publishes versioned SPOT1 quotes and invalidations with independent
   stream identities, source times, E8 units and deterministic v2 replay.
-- 12 will measure sustained load, memory bounds, reconnects and tail latency.
+- 12 adds a supervised spot soak, queue saturation control, sampled RSS,
+  recovery timing and tail metrics. See [Session 2](coinbase-session2.md).
 - 13 will add read-only dated futures with contract identifiers, multipliers,
   tick and lot rules, expiry, settlement and rollover.
 - 14 will add perpetuals with separate mark, index and funding observations,

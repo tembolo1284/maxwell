@@ -119,7 +119,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let [_, mode, id, path, rest @ ..] = args.as_slice() else {
-        return Err("expected capture|replay ID FILE or watch|drill ID SECONDS [PRODUCT] or group ID SECONDS [drill] or check-product PRODUCT or capture-group ID SECONDS FILE [drill] or replay-group ID FILE or publish-group ID SECONDS FILE [drill] or replay-events ID FILE".into());
+        return Err("expected capture|replay ID FILE or watch|drill ID SECONDS [PRODUCT] or group ID SECONDS [drill] or check-product PRODUCT or capture-group ID SECONDS FILE [drill] or replay-group ID FILE or publish-group ID SECONDS FILE [drill] or replay-events ID FILE or soak ID SECONDS [drill]".into());
     };
     let id: u64 = id.parse()?;
     if mode == "replay-events" && rest.is_empty() {
@@ -169,12 +169,15 @@ fn main() -> Result<()> {
         out.flush()?;
         return Ok(());
     }
-    if mode == "group" {
+    if mode == "group" || mode == "soak" {
         let drill = match rest {
             [] => false,
             [v] if v == "drill" => true,
-            _ => return Err("expected group ID SECONDS [drill]".into()),
+            _ => return Err("expected group|soak ID SECONDS [drill]".into()),
         };
+        if mode == "soak" {
+            return output::soak(id, path.parse()?, drill);
+        }
         return group::run(id, path.parse()?, drill, None);
     }
     if matches!(mode.as_str(), "watch" | "drill") {

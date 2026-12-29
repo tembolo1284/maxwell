@@ -118,6 +118,10 @@ pub(super) fn drive(
     log: super::Log<'_>,
     mut visit: impl FnMut(&mut Watch, Instant, Duration, bool, Duration) -> Result<bool>,
 ) -> Result<()> {
+    let recording = match log {
+        Some(c) => c.lock().map_err(|_| "recorder poisoned")?.tape.is_some(),
+        None => false,
+    };
     let mut ws = open(product)?;
     ws.send(Message::Text(BEATS.into()))?;
     let start = Instant::now();
@@ -159,7 +163,7 @@ pub(super) fn drive(
         peak = peak.max(now - arrival);
         let done = visit(&mut state, start, now, beat, peak)?;
         if let Some(log) = log {
-            let end = if done {
+            let end = if done && recording {
                 Some(super::tape::Depth::capture(
                     &mut state,
                     now,
@@ -170,13 +174,15 @@ pub(super) fn drive(
                 None
             };
             let mut log = log.lock().map_err(|_| "recorder poisoned")?;
-            log.tape
-                .push(product, id, arrival, wall, text.as_bytes(), end)?;
+            if let Some(tape) = &mut log.tape {
+                tape.push(product, id, arrival, wall, text.as_bytes(), end)?;
+            }
             if let Some(o) = &mut log.output {
                 let event = state
                     .spot(start.elapsed(), done)?
                     .ok_or("missing live event")?;
-                o.send(event)?;
+                let pending = o.send(event)?;
+                stats.submitted(start.elapsed() - arrival, pending);
             }
         }
         if done {

@@ -26,6 +26,8 @@ struct Board {
     stop: bool,
     cut: Option<u64>,
     retired: Option<u64>,
+    cut_at: Option<Instant>,
+    recovery: Option<(u64, Duration)>,
 }
 
 impl Board {
@@ -38,10 +40,18 @@ impl Board {
         if self.stop || self.retired == Some(id) {
             return true;
         }
+        if i == 1
+            && self.retired.is_some_and(|old| id > old)
+            && top.is_some_and(|t| t.id == id && now < t.until)
+            && let Some(at) = self.cut_at.take()
+        {
+            self.recovery = Some((id, now.duration_since(at)));
+        }
         self.latest[i] = top;
         if i == 1 && self.cut == Some(id) && self.fresh(now).iter().all(Option::is_some) {
             self.latest[i] = None;
             self.retired = Some(id);
+            self.cut_at = Some(now);
             self.cut = None;
             return true;
         }
@@ -117,6 +127,7 @@ fn worker(
                 {
                     eprintln!("Invalidation failed {err}");
                 }
+                board.lock().unwrap().shutdown();
                 break;
             }
         } else if !cut {
@@ -164,6 +175,9 @@ fn sample(
         let (now, view, retired, stable) = {
             let mut b = board.lock().unwrap();
             let now = Instant::now();
+            if b.stop {
+                return Ok(false);
+            }
             let view = b.fresh(now);
             let stable = state.stable(now, view.iter().all(Option::is_some));
             if drill && stable && b.retired.is_none() {
@@ -208,6 +222,13 @@ pub(super) fn run(first: u64, seconds: u64, drill: bool, log: super::Log<'_>) ->
         let joined = handles.map(|h| h.join().unwrap_or(false));
         Ok(status? && joined == [true; 3])
     })?;
+    let b = board.lock().unwrap();
+    if let (Some(old), Some((new, gap))) = (b.retired, b.recovery) {
+        eprintln!(
+            "RECOVERY product=ETH-USD old={old} new={new} gap_ns={}",
+            gap.as_nanos()
+        );
+    }
     if log.is_none() {
         println!("GROUP_END ready=false ok={ok}");
     }

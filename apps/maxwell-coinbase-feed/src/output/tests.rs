@@ -84,3 +84,29 @@ fn disconnected_writer_stops_producer() {
     };
     assert!(o.send(spot()).is_err());
 }
+
+#[test]
+fn actual_capacity_preserves_every_accepted_publication() {
+    let queue = Arc::new(Mutex::new(bus(CAP).unwrap()));
+    let (wake, _rx) = mpsc::sync_channel(1);
+    let mut o = Output {
+        queue: queue.clone(),
+        wake,
+        last: [None; 3],
+    };
+    for n in 1..=CAP {
+        assert_eq!(o.send(spot()).unwrap(), n);
+    }
+    assert!(o.send(spot()).is_err());
+    let mut b = queue.lock().unwrap();
+    for n in 1..=CAP {
+        assert_eq!(b.pop(OUT).unwrap().unwrap().sequence, n as u64);
+    }
+    assert!(b.pop(OUT).unwrap().is_none());
+}
+#[test]
+fn soak_rejects_invalid_requests_before_network() {
+    for (id, seconds) in [(1, 7), (1, 1801), (u64::MAX, 60)] {
+        assert!(soak(id, seconds, false).is_err());
+    }
+}

@@ -102,3 +102,19 @@ fn report_carries_exact_prices_or_no_quote() {
         "42:23:17:100000000:101000000"
     );
 }
+
+#[test]
+fn measure_only_first_fresh_replacement() {
+    let t = Instant::now();
+    let mut b = full(t);
+    b.cut = Some(13);
+    assert!(b.update(1, 13, b.latest[1], t));
+    let r = t + Duration::from_millis(750);
+    b.update(1, 14, None, r);
+    b.update(1, 14, Some(top(14, r)), r);
+    assert_eq!(b.recovery, None);
+    let fresh = Some(top(14, r + Duration::from_secs(1)));
+    b.update(1, 14, fresh, r);
+    b.update(1, 14, fresh, r + Duration::from_millis(10));
+    assert_eq!(b.recovery, Some((14, Duration::from_millis(750))));
+}

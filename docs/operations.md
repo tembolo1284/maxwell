@@ -686,6 +686,7 @@ a newer journal or protocol format.
 
 ## 24. Related Documentation
 
+- [Coinbase soak and Session 2 handoff](coinbase-session2.md)
 - [Coinbase clock diagnostics](coinbase-clock.md)
 
 - [Quick Start](quick_start.md)
