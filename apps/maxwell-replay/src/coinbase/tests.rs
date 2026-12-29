@@ -298,3 +298,12 @@ fn size_budget_includes_prefix_crc_and_seal() {
     state.offset -= 1;
     state.apply(0, data.as_bytes()).unwrap();
 }
+
+#[test]
+fn dated_isolation_v1() {
+    let (data, _) = fixture();
+    assert_eq!(&data[..8], b"MXCBL2\x01\0");
+    assert_eq!(J.decode(&data[..]).unwrap().bids[0].0.raw(), 4691750);
+    let raw = DATA.replace("BTC-USD", "BIT-29JAN27-CDE");
+    assert!(J.encode(Vec::new(), (1..).zip(raw.lines())).is_err());
+}

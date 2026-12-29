@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Coinbase Advanced Trade L2. One USD spot product per instance.
+//! Coinbase Advanced Trade spot L2 and read-only CDE monthly metadata.
 
 use maxwell_core::{
     ExchangeTimestamp, FeedId, Price, PriceLevelUpdated, Quantity, SequenceNumber, Side,
@@ -7,6 +7,7 @@ use maxwell_core::{
 use maxwell_sequencer::{SequenceTracker, SequencerError};
 use std::collections::BTreeMap;
 
+pub mod dated;
 mod product;
 pub use product::{Increments, Product};
 pub mod watch;

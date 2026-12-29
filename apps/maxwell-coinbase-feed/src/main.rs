@@ -99,6 +99,28 @@ fn capture(j: Journal, path: &str) -> Result<Snapshot> {
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
+    if let [_, mode] = args.as_slice()
+        && mode == "check-dated"
+    {
+        use maxwell_coinbase::dated::Contract;
+        let mut raw = Vec::new();
+        io::stdin().take(65537).read_to_end(&mut raw)?;
+        let c = Contract::parse(&raw)?;
+        println!(
+            "DATED id={} venue={} underlying={} quote={} multiplier_e8={} tick_e8={} step_contracts={} expiry_ns={} settlement={} currency={}",
+            c.id(),
+            Contract::VENUE,
+            c.underlying(),
+            Contract::QUOTE,
+            c.multiplier_e8(),
+            c.tick_e8(),
+            Contract::STEP_CONTRACTS,
+            c.expiry_ns(),
+            Contract::SETTLEMENT,
+            Contract::SETTLEMENT_CURRENCY
+        );
+        return Ok(());
+    }
     if let [_, mode, name] = args.as_slice()
         && mode == "check-product"
     {
@@ -119,7 +141,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let [_, mode, id, path, rest @ ..] = args.as_slice() else {
-        return Err("expected capture|replay ID FILE or watch|drill ID SECONDS [PRODUCT] or group ID SECONDS [drill] or check-product PRODUCT or capture-group ID SECONDS FILE [drill] or replay-group ID FILE or publish-group ID SECONDS FILE [drill] or replay-events ID FILE or soak ID SECONDS [drill]".into());
+        return Err("expected capture|replay ID FILE or watch|drill ID SECONDS [PRODUCT] or group ID SECONDS [drill] or check-dated or check-product PRODUCT or capture-group ID SECONDS FILE [drill] or replay-group ID FILE or publish-group ID SECONDS FILE [drill] or replay-events ID FILE or soak ID SECONDS [drill]".into());
     };
     let id: u64 = id.parse()?;
     if mode == "replay-events" && rest.is_empty() {

@@ -110,3 +110,15 @@ fn soak_rejects_invalid_requests_before_network() {
         assert!(soak(id, seconds, false).is_err());
     }
 }
+
+#[test]
+fn dated_isolation_spot1() {
+    let mut b = bus(1).unwrap();
+    post(&mut b, spot()).unwrap();
+    let mut out = vec![];
+    drain(&Mutex::new(b), &mut out).unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "SPOT1 n=1 product=ETH-USD stream=10 session=99 sequence=53 receive_ns=201 exchange_ns=200 price_dp=8 size_dp=8 frame=Update state=quote bid_e8=100000000 bid_size_e8=1 ask_e8=101000000 ask_size_e8=2 book_age_ns=0 ttl_ns=17\n"
+    );
+}

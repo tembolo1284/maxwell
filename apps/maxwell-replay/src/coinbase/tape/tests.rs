@@ -155,3 +155,18 @@ fn bounds_before_append() {
     );
     assert_eq!(size, t.bytes.len());
 }
+
+#[test]
+fn dated_isolation_v2() {
+    let (b, _) = fixture(false).seal().unwrap();
+    assert_eq!(&b[..7], b"MXCBL2\x02");
+    let mut events = vec![];
+    let books = walk(42, &b, Some(&mut events)).unwrap();
+    assert_eq!(books[0].bids[0].0.raw(), 4_691_750_000_000);
+    assert_eq!(events.len(), 15);
+    for (i, id) in ["BTC-USD", "ETH-USD", "SOL-USD"].iter().enumerate() {
+        let s = events[5 * i];
+        assert_eq!(s.product.id(), *id);
+        assert_eq!(s.feed.stream_id.raw(), 9 + i as u32);
+    }
+}

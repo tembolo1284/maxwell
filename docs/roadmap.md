@@ -758,8 +758,8 @@ advanced production feature is complete.
   stream identities, source times, E8 units and deterministic v2 replay.
 - 12 adds a supervised spot soak, queue saturation control, sampled RSS,
   recovery timing and tail metrics. See [Session 2](coinbase-session2.md).
-- 13 will add read-only dated futures with contract identifiers, multipliers,
-  tick and lot rules, expiry, settlement and rollover.
+- 13 validates [dated CDE futures](coinbase-dated.md) offline, including
+  contract units, UTC expiry and deterministic front-month changes.
 - 14 will add perpetuals with separate mark, index and funding observations,
   including funding intervals, effective times and stale-data checks.
 - 15 will align spot and derivative observations for basis and carry research
