@@ -760,8 +760,8 @@ advanced production feature is complete.
   recovery timing and tail metrics. See [Session 2](coinbase-session2.md).
 - 13 validates [dated CDE futures](coinbase-dated.md) offline, including
   contract units, UTC expiry and deterministic front-month changes.
-- 14 will add perpetuals with separate mark, index and funding observations,
-  including funding intervals, effective times and stale-data checks.
+- 14 validates [linear USDC perpetuals](coinbase-perp.md) offline with separate
+  mark, index and current funding fields and age limits.
 - 15 will align spot and derivative observations for basis and carry research
   in Dirac and FerrumQuant. Reject stale or mismatched legs.
 

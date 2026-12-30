@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Coinbase Advanced Trade spot L2 and read-only CDE monthly metadata.
+//! Coinbase spot L2, CDE monthly metadata and Deribit linear perpetual observations.
 
 use maxwell_core::{
     ExchangeTimestamp, FeedId, Price, PriceLevelUpdated, Quantity, SequenceNumber, Side,
@@ -8,6 +8,7 @@ use maxwell_sequencer::{SequenceTracker, SequencerError};
 use std::collections::BTreeMap;
 
 pub mod dated;
+pub mod perp;
 mod product;
 pub use product::{Increments, Product};
 pub mod watch;

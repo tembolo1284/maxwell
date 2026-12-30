@@ -99,6 +99,38 @@ fn capture(j: Journal, path: &str) -> Result<Snapshot> {
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
+    if let [_, mode, name, received, now, age] = args.as_slice()
+        && mode == "check-perp"
+    {
+        use maxwell_coinbase::perp::{Ages, Funding, Perp};
+        let p = name.parse::<Perp>()?;
+        let a = age.parse::<u64>()?;
+        let mut raw = Vec::new();
+        io::stdin().take(65537).read_to_end(&mut raw)?;
+        let o = p.observe(
+            &raw,
+            received.parse()?,
+            now.parse()?,
+            Ages {
+                mark_ns: a,
+                index_ns: a,
+                funding_ns: a,
+            },
+        )?;
+        println!(
+            "PERP id={name} venue={} quote={} source_ns={} received_ns={} mark_e8={} index_e8={} current_funding_e12={} effective_ns={} basis_ns={}",
+            Perp::VENUE,
+            Perp::QUOTE,
+            o.source_ns,
+            o.received_ns,
+            o.mark_e8,
+            o.index_e8,
+            o.funding.rate_e12,
+            o.funding.effective_ns,
+            Funding::BASIS_NS
+        );
+        return Ok(());
+    }
     if let [_, mode] = args.as_slice()
         && mode == "check-dated"
     {
@@ -141,7 +173,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let [_, mode, id, path, rest @ ..] = args.as_slice() else {
-        return Err("expected capture|replay ID FILE or watch|drill ID SECONDS [PRODUCT] or group ID SECONDS [drill] or check-dated or check-product PRODUCT or capture-group ID SECONDS FILE [drill] or replay-group ID FILE or publish-group ID SECONDS FILE [drill] or replay-events ID FILE or soak ID SECONDS [drill]".into());
+        return Err("expected capture|replay ID FILE or watch|drill ID SECONDS [PRODUCT] or group ID SECONDS [drill] or check-perp ID RECEIVED_NS NOW_NS MAX_AGE_NS or check-dated or check-product PRODUCT or capture-group ID SECONDS FILE [drill] or replay-group ID FILE or publish-group ID SECONDS FILE [drill] or replay-events ID FILE or soak ID SECONDS [drill]".into());
     };
     let id: u64 = id.parse()?;
     if mode == "replay-events" && rest.is_empty() {

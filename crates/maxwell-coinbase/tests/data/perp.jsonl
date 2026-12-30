@@ -1,0 +1,3 @@
+{"jsonrpc":"2.0","id":1,"result":{"instrument_name":"BTC_USDC-PERPETUAL","state":"open","timestamp":1798574446918,"mark_price":47847.35,"index_price":47835.54,"current_funding":0.0,"funding_8h":5.59e-6},"testnet":false}
+{"jsonrpc":"2.0","id":1,"result":{"instrument_name":"ETH_USDC-PERPETUAL","state":"open","timestamp":1798574446803,"mark_price":1530.76,"index_price":1530.2,"current_funding":1.16e-4,"funding_8h":1.8e-5},"testnet":false}
+{"jsonrpc":"2.0","id":1,"result":{"instrument_name":"SOL_USDC-PERPETUAL","state":"open","timestamp":1798574446852,"mark_price":58.9613,"index_price":58.9503,"current_funding":0.0,"funding_8h":4.25e-6},"testnet":false}
