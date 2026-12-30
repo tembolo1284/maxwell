@@ -19,6 +19,7 @@ pub struct TcpRecoveryRuntime {
     coordinator: RecoveryCoordinator,
     client: PlanckRecoveryClient,
     worker: Option<Worker>,
+    retired: bool,
     started: Instant,
     timeout: Duration,
 }
@@ -43,6 +44,7 @@ impl TcpRecoveryRuntime {
             coordinator,
             client: config.client()?,
             worker: None,
+            retired: false,
             started: Instant::now(),
             timeout,
         })
@@ -86,12 +88,31 @@ impl TcpRecoveryRuntime {
         self.coordinator.push_live(event)
     }
 
+    // Keep the one outstanding handle until it can be joined without blocking.
+    // Its response belongs to a retired generation, even if it arrives late.
+    pub(crate) fn replace_session(&mut self, coordinator: RecoveryCoordinator) {
+        self.retired = self.worker.is_some();
+        self.coordinator = coordinator;
+        self.started = Instant::now();
+    }
+
     /// Collect a finished worker and dispatch at most one new job. Never
     /// waits for network I/O; snapshot staging itself runs on this thread.
     ///
     /// # Errors
     /// Returns an error on expiry, worker failure or invalid recovery data.
     pub fn poll(&mut self, current: &BookManager) -> ServerResult<RecoveryState> {
+        self.poll_inner(current, None)?
+            .ok_or(ServerError::RecoveryUnavailable)
+    }
+
+    // None signals a newer start first seen on TCP. The caller must
+    // invalidate the old session and request a fresh snapshot.
+    pub(crate) fn poll_inner(
+        &mut self,
+        current: &BookManager,
+        live: Option<&mut maxwell_planck::planck_wire::Following>,
+    ) -> ServerResult<Option<RecoveryState>> {
         self.check_deadline()?;
         if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
             let worker = self
@@ -105,7 +126,25 @@ impl TcpRecoveryRuntime {
                     return Err(ServerError::RecoveryUnavailable);
                 }
             };
-            self.coordinator.accept(current, response)?;
+
+            if !std::mem::take(&mut self.retired) {
+                if let (Some(live), Ok(reply)) = (live, &response) {
+                    use maxwell_planck::planck_wire::Verdict;
+                    let id = match reply {
+                        RecoveryResponse::Snapshot(s) => s.start,
+                        RecoveryResponse::Replay(r) => r.start,
+                    };
+                    match live.take(&id.venue, id.epoch) {
+                        Verdict::Newer => return Ok(None),
+                        Verdict::Same | Verdict::First => {}
+                        _ => {
+                            self.coordinator.fail();
+                            return Err(ServerError::RecoveryUnavailable);
+                        }
+                    }
+                }
+                self.coordinator.accept(current, response)?;
+            }
         }
         self.check_deadline()?;
         if self.worker.is_none()
@@ -119,7 +158,7 @@ impl TcpRecoveryRuntime {
                 }
             }
         }
-        Ok(self.state())
+        Ok(Some(self.state()))
     }
 
     /// Return the ready coordinator for atomic server commit. No live events

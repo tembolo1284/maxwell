@@ -440,15 +440,19 @@ impl OrderBook {
             return Err(BookError::InvalidSnapshot);
         }
 
+        self.clear_for_recovery(feed);
+        self.state = BookState::Live;
+        Ok(())
+    }
+
+    pub(crate) fn clear_for_recovery(&mut self, feed: FeedId) {
         self.bids.clear();
         self.asks.clear();
         self.orders.clear();
 
         self.feed = feed;
         self.last_sequence = None;
-        self.state = BookState::Live;
-
-        Ok(())
+        self.require_recovery();
     }
 
     pub(crate) const fn set_snapshot_watermark(&mut self, sequence: Option<SequenceNumber>) {

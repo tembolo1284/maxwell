@@ -233,3 +233,23 @@ fn restored_book_accepts_incremental_updates() {
 
     assert!(restored.validate_consistency().is_ok());
 }
+
+#[test]
+fn restart_book_session() {
+    let mut books = maxwell_book::BookManager::new(config()).unwrap();
+    books.register(instrument(), feed()).unwrap();
+    let id = instrument().id();
+    let next = FeedId::new(feed().stream_id, SessionId::new(2));
+    let other = FeedId::new(StreamId::new(2), SessionId::new(2));
+    for (old, new) in [(feed(), feed()), (feed(), other), (next, feed())] {
+        assert_eq!(
+            books.transition_session(old, new),
+            Err(BookError::InvalidSnapshot)
+        );
+        assert_eq!(books.book(id).unwrap().feed(), feed());
+    }
+    books.transition_session(feed(), next).unwrap();
+    assert_eq!(books.book(id).unwrap().feed(), next);
+    assert_eq!(books.book(id).unwrap().state(), BookState::RecoveryRequired);
+    assert!(books.capture_snapshot(id).is_err());
+}

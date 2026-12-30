@@ -95,6 +95,32 @@ impl RecoveryBuffer {
         }
     }
 
+    // Replay can race with the same sequence arriving on UDP. Compare
+    // overlapping events before the candidate cursor can discard them.
+    pub(crate) fn verify_overlap(
+        &self,
+        replay: &crate::planck_recovery::PlanckReplay,
+    ) -> ServerResult<()> {
+        let first = replay.first_sequence;
+        let pos = self.events.partition_point(|e| e.sequence().raw() < first);
+        let adapter = maxwell_planck::PlanckAdapter::new(self.feed);
+        for live in &self.events[pos..] {
+            let seq = live.sequence().raw();
+            let Ok(offset) = usize::try_from(seq - first) else {
+                break;
+            };
+            let Some(msg) = replay.messages.get(offset) else {
+                break;
+            };
+            if adapter.translate_message(seq, msg).as_ref().ok() != Some(live) {
+                return Err(ServerError::InvalidState(
+                    "conflicting replay and live event",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Discard only events already covered by the authoritative candidate.
     pub fn discard_before(&mut self, next_expected: u64) -> ServerResult<()> {
         if self.poisoned || next_expected == 0 {

@@ -137,6 +137,22 @@ impl BookManager {
         }
     }
 
+    /// Drop the old session without declaring an empty market live.
+    /// The owner must authorize the change and invalidate subscribers first.
+    ///
+    /// # Errors
+    /// Returns `InvalidSnapshot` before changing any book if feeds are mixed,
+    /// the stream changes, or the new session equals the old one.
+    pub fn transition_session(&mut self, old: FeedId, new: FeedId) -> BookResult<()> {
+        if new == old || old.stream_id != new.stream_id || self.iter().any(|b| b.feed() != old) {
+            return Err(BookError::InvalidSnapshot);
+        }
+        for book in self.books.values_mut() {
+            book.clear_for_recovery(new);
+        }
+        Ok(())
+    }
+
     /// Captures a snapshot of one instrument's book.
     ///
     /// # Errors

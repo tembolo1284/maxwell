@@ -521,13 +521,12 @@ Complete:
 - Check Planck v5 golden bytes for UDP and TCP recovery.
 - Rebuild a book and request retransmission over loopback.
 - Apply Following before using UDP or installing TCP state.
+- Change sessions and recover automatically across managed Planck restarts.
 
 Remaining
 
-- Recover automatically on newer generations and retain the floor across restarts.
+- Persist the venue floor across Maxwell process restarts.
 - Retain unconsumed events under backpressure.
-
-- Assign session identity across venue restarts.
 - Introduce a shared instrument master.
 - Validate live event ingestion.
 - Compare reconstructed state against Planck state.
@@ -653,8 +652,8 @@ Mitigation:
 
 - Explicit protocol mapping. Complete.
 - Binary golden vectors. Complete, in the Planck repository.
-- Cross-language integration tests. Outstanding: nothing
-  yet runs a Planck process against a Maxwell process.
+- The loopback drill runs both processes through managed restarts.
+  Comparing nonempty live books with Planck remains open.
 
 ### Sequence Ownership
 

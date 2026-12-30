@@ -273,3 +273,22 @@ fn v5_recovery_refuses_changed_start() {
     assert!(c.accept(&books, Ok(RecoveryResponse::Replay(r))).is_err());
     assert!(c.finish().is_err());
 }
+
+#[test]
+fn restart_overlap() {
+    for id in [12, 99] {
+        let books = empty_manager();
+        let mut c = coordinator(22, 8);
+        begin(&mut c, &books);
+        c.next_job().unwrap();
+        c.push_live(event(22, id)).unwrap();
+        let result = c.accept(&books, Ok(batch(21, &[11, 12])));
+        if id == 12 {
+            result.unwrap();
+            assert_eq!(c.finish().unwrap().1.raw(), 23);
+        } else {
+            assert!(result.is_err());
+            assert!(c.finish().is_err());
+        }
+    }
+}

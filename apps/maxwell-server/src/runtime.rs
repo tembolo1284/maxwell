@@ -29,8 +29,7 @@
 //!   next sequence, which gives the upstream watermark.
 //! - Retransmission requests go to the venue's retransmit
 //!   address, which differs from the feed's source address.
-//! - The feed has no final marker, no session identifier, and
-//!   no snapshots.
+//! - The application assigns sessions. TCP recovery is optional.
 
 use std::io::{self, Write};
 use std::net::SocketAddr;
@@ -496,6 +495,8 @@ pub struct RuntimeStats {
 
     /// Times the server regained a synchronized baseline.
     pub resynchronizations: u64,
+    /// Confirmed Planck generation transitions.
+    pub generation_changes: u64,
 }
 
 /// Reason a runtime stopped.
@@ -878,6 +879,48 @@ impl Runtime {
         result
     }
 
+    fn restart_planck(&mut self, now: MonotonicTimestamp) -> ServerResult<()> {
+        if let Err(e) = self.start_generation(now) {
+            self.server.fail_restart();
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    fn start_generation(&mut self, now: MonotonicTimestamp) -> ServerResult<()> {
+        let config = self
+            .config
+            .tcp_recovery
+            .ok_or(ServerError::RecoveryUnavailable)?;
+        let old = self.config.feed;
+        let stream =
+            u16::try_from(old.stream_id.raw()).map_err(|_| ServerError::RecoveryUnavailable)?;
+        let session = old
+            .session_id
+            .raw()
+            .checked_add(1)
+            .ok_or(ServerError::RecoveryUnavailable)?;
+        let feed = FeedId::new(old.stream_id, SessionId::new(session));
+        self.server.restart_planck(feed, now)?;
+        self.deferred_request = None;
+        self.config.feed = feed;
+        self.planck = Some(PlanckAdapter::new(feed));
+        let mut coordinator =
+            crate::recovery_coordinator::RecoveryCoordinator::new(config, feed, stream, 0, 0)?;
+        coordinator.following = self.following;
+        if let Some(attempt) = self.tcp_attempt.as_mut() {
+            attempt.replace_session(coordinator);
+        } else {
+            self.tcp_attempt = Some(TcpRecoveryRuntime::new(
+                coordinator,
+                config,
+                Duration::from_secs(60),
+            )?);
+        }
+        self.stats.generation_changes += 1;
+        Ok(())
+    }
+
     fn admit_planck(
         &mut self,
         adapter: PlanckAdapter,
@@ -897,9 +940,11 @@ impl Runtime {
         {
             Verdict::Same | Verdict::First => {}
             Verdict::Newer => {
-                // No state from the previous start may be reused.
-                self.server.fail();
-                return Err(ServerError::RecoveryUnavailable);
+                self.restart_planck(now)?;
+                // The triggering datagram was decoded with the previous adapter.
+                for event in events.iter_mut() {
+                    event.header.id.feed = self.config.feed;
+                }
             }
             reason => {
                 self.stats.rejected += 1;
@@ -1156,9 +1201,17 @@ impl Runtime {
         let now = self.now();
         self.server.poll(now)?;
         self.dispatch_recovery()?;
-        if let Some(attempt) = self.tcp_attempt.as_mut()
-            && attempt.poll(self.server.pipeline().books())? == TcpRecoveryState::Ready
-        {
+
+        if let Some(attempt) = self.tcp_attempt.as_mut() {
+            match attempt.poll_inner(self.server.pipeline().books(), Some(&mut self.following))? {
+                None => {
+                    self.restart_planck(self.now())?;
+                    return Ok(self.stop_reason());
+                }
+                Some(TcpRecoveryState::Ready) => {}
+                Some(_) => return Ok(self.stop_reason()),
+            }
+
             let attempt = self
                 .tcp_attempt
                 .take()
@@ -1189,7 +1242,7 @@ impl Runtime {
         writeln!(
             log,
             "status elapsed_ms={} lifecycle={} synchronized={} next_expected={} \
-             datagrams={} events={} duplicates={} rejected={} retransmit_requests={} venue_refusal={:?}",
+             datagrams={} events={} duplicates={} rejected={} retransmit_requests={} venue_refusal={:?} generation={} session={} transitions={} resyncs={}",
             self.started.elapsed().as_millis(),
             status.lifecycle,
             status.synchronized,
@@ -1200,6 +1253,10 @@ impl Runtime {
             stats.rejected,
             stats.retransmit_requests,
             stats.last_venue_refusal,
+            self.following.venue.generation,
+            self.config.feed.session_id.raw(),
+            stats.generation_changes,
+            stats.resynchronizations,
         )
     }
 

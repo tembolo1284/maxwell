@@ -294,6 +294,31 @@ impl<D: UpstreamDecoder> Server<D> {
         self.refresh_metrics()
     }
 
+    pub(crate) fn fail_restart(&mut self) {
+        self.pipeline
+            .books_mut()
+            .require_feed_recovery(self.upstream.feed());
+        self.fail();
+    }
+
+    /// Called only on Following::Newer. The owner must fail closed on error.
+    pub(crate) fn restart_planck(
+        &mut self,
+        feed: FeedId,
+        now: MonotonicTimestamp,
+    ) -> ServerResult<()> {
+        self.require_running()?;
+        self.pipeline.invalidate();
+        self.advance_clock(now)?;
+        self.pipeline
+            .books_mut()
+            .transition_session(self.upstream.feed(), feed)?;
+        self.recovery.transition_session(feed, now)?;
+        self.upstream.replace_feed(feed);
+        self.tcp_recovery_active = true;
+        self.refresh_metrics()
+    }
+
     /// Freeze normal upstream processing for an externally driven TCP attempt.
     /// The owner must route all subsequent feed events and watermarks to the
     /// returned coordinator until commit or abort.

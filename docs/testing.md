@@ -47,10 +47,11 @@ Important application test locations include:
     apps/maxwell-replay/tests/
     apps/maxwell-cli/tests/
 
-Planck interoperability is tested in two places:
+Planck interoperability tests include the following
 
     crates/maxwell-planck/src/        translation, on bytes
-    apps/maxwell-server/tests/planck.rs   bytes to book
+    apps/maxwell-server/tests/planck*.rs  bytes to book and recovery
+    scripts/planck_restart.py             managed venue restarts
 
 Replay test categories include:
 
@@ -187,8 +188,11 @@ Maxwell's own Planck tests verify:
 - Planck datagrams rebuild a server book, including an
   order removed by a full execution with no deletion.
 
-Live interoperability is still unclaimed. No test runs a
-Planck process against a Maxwell process.
+Run python3 -I -B scripts/planck_restart.py MAXWELL_SERVER PLANCKD with
+the two binary paths. The loopback drill uses a temporary managed
+journal and no orders. One Maxwell process observes generations 1, 2,
+4 and 7, with a new TCP snapshot on each transition. The planck_runtime
+restart tests cover nonempty books, live traffic and replay.
 
 ## 8. Sequencing Tests
 

@@ -618,8 +618,27 @@ Check RuntimeStats.last_venue_refusal for rejected starts.
 The TCP snapshot and replay begin frames are 56 bytes. Recovery inherits
 the UDP floor, requires matching snapshot and replay starts and checks
 the live floor again before commit. A conflicting recovery fails closed.
-A newer UDP generation stops publication. Automatic resnapshot and a
-durable floor across Maxwell restarts remain open.
+
+### 24.8 Generation changes
+
+On a newer generation reported by Following, the owner invalidates
+publication and subscribers. With --tcp-recovery it increments the
+local session once per observed transition, even if generations skip.
+It clears every book, pending request and upstream sequence watermark. A fresh
+snapshot is mandatory even when the triggering heartbeat names sequence
+one. The first data packet is buffered under the replacement session.
+
+There is at most one TCP worker. An outstanding job from an earlier
+start is joined when finished and its reply discarded. A newer generation
+first reported by TCP also requires a new snapshot. Live and replay events
+that overlap in the buffer must agree. Only a contiguous candidate covering
+the current watermark can replace the books. Historical events are never
+published as new updates. Subscribers still need their own fresh snapshot.
+
+Without TCP recovery, on session overflow or on recovery failure the
+server stops publishing. Generation and epoch remain process-local.
+The first start still uses the configured session. Restarting Maxwell
+itself does not restore its floor.
 
 ## 25. Related Documentation
 

@@ -156,6 +156,15 @@ impl RecoveryCoordinator {
         Ok(())
     }
 
+    pub(crate) fn transition_session(
+        &mut self,
+        feed: FeedId,
+        now: MonotonicTimestamp,
+    ) -> ServerResult<()> {
+        self.manager.transition_session(feed, now)?;
+        Ok(())
+    }
+
     /// Install a completed TCP recovery candidate and its global cursor.
     /// No historical incrementals are emitted; subscribers remain invalidated.
     pub(crate) fn commit_tcp_recovery(

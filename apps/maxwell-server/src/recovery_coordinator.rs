@@ -207,6 +207,7 @@ impl RecoveryCoordinator {
                 {
                     return Err(ServerError::InvalidState("unexpected replay response"));
                 }
+                self.buffer.verify_overlap(&replay)?;
                 self.candidate
                     .as_mut()
                     .ok_or(ServerError::InvariantViolation(

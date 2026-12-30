@@ -657,3 +657,6 @@ fn v5_unmanaged_opt_in() {
         );
     }
 }
+
+#[path = "planck_runtime/restart.rs"]
+mod restart;
