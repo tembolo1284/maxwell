@@ -109,6 +109,8 @@ fn deleted(order_id: u64) -> Vec<u8> {
 fn datagram(stream_id: u16, sequence: u64, messages: &[Vec<u8>]) -> Vec<u8> {
     let header = PacketHeader {
         sequence,
+        venue: ID,
+        epoch: 4,
         count: u16::try_from(messages.len()).unwrap(),
         stream_id,
     };
@@ -191,6 +193,8 @@ impl Venue {
             self.request(),
             PacketHeader {
                 sequence,
+                venue: ID,
+                epoch: 4,
                 count,
                 stream_id: STREAM,
             },
@@ -427,6 +431,8 @@ fn late_start_recovers_everything_in_bounded_requests() {
             request,
             PacketHeader {
                 sequence,
+                venue: ID,
+                epoch: 4,
                 count,
                 stream_id: STREAM,
             },
@@ -571,4 +577,83 @@ fn planck_configuration_is_validated() {
     ));
 
     assert!(Runtime::bind(config(&venue), server_config(512), &instruments).is_ok());
+}
+
+const ID: maxwell_planck::planck_wire::VenueId = maxwell_planck::planck_wire::VenueId {
+    history_high: 1,
+    history_low: 2,
+    generation: 3,
+};
+
+fn beat(id: maxwell_planck::planck_wire::VenueId, epoch: u64, next: u64) -> [u8; 48] {
+    PacketHeader {
+        venue: id,
+        epoch,
+        sequence: next,
+        count: 0,
+        stream_id: STREAM,
+    }
+    .to_bytes()
+}
+#[test]
+fn v5_rejected_heartbeats() {
+    use maxwell_planck::planck_wire::{VenueId, Verdict};
+    let mut v = Venue::new();
+    let server = ServerThread::start(&mut v, |_| {});
+    v.publish(1, &[bid(1)]);
+    v.publish_raw(&beat(
+        VenueId {
+            history_low: 9,
+            ..ID
+        },
+        4,
+        91,
+    ));
+    v.publish_raw(&beat(
+        VenueId {
+            generation: 2,
+            ..ID
+        },
+        4,
+        92,
+    ));
+    v.publish_raw(&beat(ID, 5, 93));
+    v.publish(2, &[bid(2)]);
+    let (r, result) = server.join();
+    let s = result.unwrap().stats;
+    assert_eq!(s.last_venue_refusal, Some(Verdict::Twin));
+    assert_eq!(
+        (
+            s.rejected,
+            s.heartbeats,
+            s.retransmit_requests,
+            order_count(&r)
+        ),
+        (3, 0, 0, 2)
+    );
+}
+#[test]
+fn v5_newer_stops() {
+    let mut v = Venue::new();
+    let server = ServerThread::start(&mut v, |_| {});
+    v.publish(1, &[bid(1)]);
+    let mut id = ID;
+    id.generation += 1;
+    v.publish_raw(&beat(id, 5, 1));
+    let (r, result) = server.join();
+    assert!(matches!(result, Err(ServerError::RecoveryUnavailable)));
+    assert!(!r.server().is_synchronized());
+}
+#[test]
+fn v5_unmanaged_opt_in() {
+    for allow in [false, true] {
+        let mut v = Venue::new();
+        let server = ServerThread::start(&mut v, |cfg| cfg.allow_unmanaged_planck = allow);
+        v.publish_raw(&beat(Default::default(), 0, 1));
+        let s = server.join().1.unwrap().stats;
+        assert_eq!(
+            (s.rejected, s.heartbeats),
+            (u64::from(!allow), u64::from(allow))
+        );
+    }
 }

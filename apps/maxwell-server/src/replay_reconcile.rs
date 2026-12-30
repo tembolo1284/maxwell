@@ -9,6 +9,7 @@ use maxwell_core::{EventEnvelope, FeedId, SequenceNumber, StreamId};
 use maxwell_planck::PlanckAdapter;
 
 pub struct ReplayCandidate {
+    start: maxwell_planck::VenueStart,
     books: BookManager,
     feed: FeedId,
     next: u64,
@@ -31,6 +32,7 @@ impl ReplayCandidate {
             .checked_add(1)
             .ok_or(ServerError::InvalidState("snapshot sequence overflow"))?;
         Ok(Self {
+            start: snapshot.start,
             books: stage_snapshot(current, snapshot, feed)?,
             feed,
             next,
@@ -47,6 +49,7 @@ impl ReplayCandidate {
     /// responses are allowed; the caller requests the remaining suffix.
     pub fn apply_replay(&mut self, replay: &PlanckReplay) -> ServerResult<()> {
         if self.poisoned
+            || replay.start != self.start
             || replay.messages.is_empty()
             || replay.first_sequence != self.next
             || self.feed.stream_id != StreamId::new(u32::from(replay.stream_id))

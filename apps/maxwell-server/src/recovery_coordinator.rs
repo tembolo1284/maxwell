@@ -26,6 +26,7 @@ pub enum RecoveryState {
 /// invalidate publication before starting and keep the original books frozen.
 /// On failure, join the outstanding worker before starting another attempt.
 pub struct RecoveryCoordinator {
+    pub(crate) following: maxwell_planck::planck_wire::Following,
     config: TcpRecoveryConfig,
     feed: FeedId,
     stream_id: u16,
@@ -37,6 +38,15 @@ pub struct RecoveryCoordinator {
 }
 
 impl RecoveryCoordinator {
+    // Recheck against the live floor at commit, after any concurrent UDP input.
+    pub(crate) fn matches_live_start(
+        &self,
+        live: &mut maxwell_planck::planck_wire::Following,
+    ) -> bool {
+        self.state == RecoveryState::Ready
+            && live.take(&self.following.venue, self.following.epoch)
+                == maxwell_planck::planck_wire::Verdict::Same
+    }
     pub fn new(
         config: TcpRecoveryConfig,
         feed: FeedId,
@@ -51,6 +61,7 @@ impl RecoveryCoordinator {
         Ok(Self {
             config,
             feed,
+            following: Default::default(),
             stream_id,
             minimum,
             buffer: RecoveryBuffer::new(feed, config.max_buffered_events, observed.max(minimum))?,
@@ -162,6 +173,18 @@ impl RecoveryCoordinator {
         response: Result<RecoveryResponse, RecoveryClientError>,
     ) -> ServerResult<()> {
         let response = response.map_err(|_| ServerError::RecoveryUnavailable)?;
+
+        let start = match &response {
+            RecoveryResponse::Snapshot(x) => x.start,
+            RecoveryResponse::Replay(x) => x.start,
+        };
+        use maxwell_planck::planck_wire::Verdict;
+        if !matches!(
+            self.following.take(&start.venue, start.epoch),
+            Verdict::First | Verdict::Same
+        ) {
+            return Err(ServerError::RecoveryUnavailable);
+        }
         match (self.pending.take(), response) {
             (Some(RecoveryJob::Snapshot { .. }), RecoveryResponse::Snapshot(snapshot)) => {
                 self.candidate = Some(ReplayCandidate::new(

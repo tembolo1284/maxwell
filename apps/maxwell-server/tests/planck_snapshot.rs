@@ -44,6 +44,14 @@ fn row(symbol_id: u16, order_id: u64) -> MdAddOrder {
 
 fn snapshot(orders: Vec<MdAddOrder>) -> PlanckSnapshot {
     PlanckSnapshot {
+        start: maxwell_planck::VenueStart {
+            venue: maxwell_planck::planck_wire::VenueId {
+                history_high: 1,
+                history_low: 2,
+                generation: 3,
+            },
+            epoch: 4,
+        },
         stream_id: 2,
         last_sequence: 42,
         orders,

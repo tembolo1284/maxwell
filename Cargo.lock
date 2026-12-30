@@ -458,8 +458,8 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "planck-wire"
-version = "0.4.0"
-source = "git+https://github.com/tembolo1284/planck#52579cecc8de26d82dddcb2ffdabf9393b6cc556"
+version = "0.5.1"
+source = "git+https://github.com/tembolo1284/planck?rev=5472b002027175af6dc2c3598f74e94262b6a789#5472b002027175af6dc2c3598f74e94262b6a789"
 
 [[package]]
 name = "proc-macro2"

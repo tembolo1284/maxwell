@@ -49,6 +49,12 @@ fn exchange(
 fn empty_snapshot() -> Vec<u8> {
     let mut bytes = SnapshotBegin {
         stream_id: STREAM,
+        venue: maxwell_planck::planck_wire::VenueId {
+            history_high: 1,
+            history_low: 2,
+            generation: 3,
+        },
+        epoch: 4,
         last_sequence: 42,
         orders: 0,
     }
@@ -89,6 +95,12 @@ fn dispatches_partial_replay() {
     };
     let mut bytes = ReplayBegin {
         stream_id: STREAM,
+        venue: maxwell_planck::planck_wire::VenueId {
+            history_high: 1,
+            history_low: 2,
+            generation: 3,
+        },
+        epoch: 4,
         first_sequence: 43,
         count: 1,
     }

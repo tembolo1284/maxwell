@@ -1,6 +1,6 @@
 //! Retransmission request encoding.
 //!
-//! A Planck retransmission request is one 16 byte packet
+//! A Planck retransmission request is one 48 byte packet
 //! header, sent as a UDP datagram to the venue's retransmit
 //! port. The venue answers with ordinary market data
 //! datagrams, sent to the address the request came from.
@@ -50,6 +50,11 @@ impl RetransmitRequest {
     /// Planck stream.
     #[must_use]
     pub fn new(stream_id: u16, range: SequenceRange) -> Self {
+        Self::for_start(stream_id, range, crate::VenueStart::default())
+    }
+    /// Request messages from the start followed by the subscriber.
+    #[must_use]
+    pub fn for_start(stream_id: u16, range: SequenceRange, id: crate::VenueStart) -> Self {
         let count = u16::try_from(range.count())
             .unwrap_or(MAX_RETRANSMIT_COUNT)
             .min(MAX_RETRANSMIT_COUNT);
@@ -63,6 +68,8 @@ impl RetransmitRequest {
 
         Self {
             header: PacketHeader {
+                venue: id.venue,
+                epoch: id.epoch,
                 sequence: start.raw(),
                 count,
                 stream_id,
@@ -138,26 +145,29 @@ mod tests {
         assert_eq!(
             decoded(&request),
             PacketHeader {
+                venue: Default::default(),
+                epoch: 0,
                 sequence: 1_000,
                 count: 10,
                 stream_id: 3,
             }
         );
 
-        assert_eq!(request.to_bytes().len(), 16);
-        assert_eq!(RETRANSMIT_REQUEST_SIZE, 16);
+        assert_eq!(request.to_bytes().len(), 48);
+        assert_eq!(RETRANSMIT_REQUEST_SIZE, 48);
     }
 
     #[test]
     fn layout_matches_the_planck_specification() {
         let request = RetransmitRequest::new(0x0102, range(0x1122_3344_5566_7788, u64::MAX));
 
-        let mut expected = [0u8; 16];
+        let mut expected = [0u8; 48];
 
         expected[..8].copy_from_slice(&0x1122_3344_5566_7788u64.to_le_bytes());
         expected[8..10].copy_from_slice(&512u16.to_le_bytes());
         expected[10..12].copy_from_slice(&0x0102u16.to_le_bytes());
 
+        expected[12..14].copy_from_slice(&5u16.to_le_bytes());
         // The reserved bytes stay zero.
         assert_eq!(request.to_bytes(), expected);
     }

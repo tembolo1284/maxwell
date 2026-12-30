@@ -510,8 +510,7 @@ Planck market data reaches Maxwell through an explicit
 mapping between Planck's wire format and Maxwell's native
 domain model. The mapping is implemented by maxwell-planck.
 
-The translation is implemented and tested on bytes. Live
-socket ingestion and recovery are not. See 24.7.
+The server consumes Planck v5 over UDP with optional TCP recovery.
 
 ### 24.1 Wire Format Ownership
 
@@ -529,22 +528,22 @@ distinct from Planck's.
 
 ### 24.2 Framing
 
-A Planck datagram is a 16 byte header followed by zero or
-more fixed-size messages. All fields are little-endian.
+A v5 datagram holds a 48-byte header and zero or more messages.
+Fields are little-endian. The 1,400-byte budget fits at most 56 events.
 
 | Offset | Size | Field |
 |--------|------|-------|
-| 0 | 8 | Sequence number of the first message |
-| 8 | 2 | Message count |
-| 10 | 2 | Stream identifier |
-| 12 | 4 | Reserved, zero |
+| 0 | 8 | First sequence or heartbeat cursor |
+| 8 | 2 | Count |
+| 10 | 2 | Stream |
+| 12 | 2 | Version 5 |
+| 14 | 2 | Reserved, zero |
+| 16 | 16 | History high and low |
+| 32 | 8 | Generation |
+| 40 | 8 | Epoch |
 
-Each later message carries the next sequence number.
-A count of zero is a heartbeat.
-
-One datagram therefore yields several Maxwell events.
-Translation is all-or-nothing: a datagram with any
-rejected message yields none.
+Translation is atomic. Count zero marks a heartbeat. A retransmission
+request uses the same header and names the start being followed.
 
 ### 24.3 Event Mapping
 
@@ -609,17 +608,18 @@ A datagram from another stream is rejected.
 The Planck feed carries no session identifier. The
 application assigns one when it constructs the adapter.
 
-### 24.7 Not Yet Implemented
+### 24.7 Venue identity
 
-- Receiving the Planck feed from a socket.
-- Detecting loss from datagram summaries and requesting
-  retransmission in Planck's format.
-- Choosing a new session identifier when a venue restarts
-  and its sequence numbers begin again.
-- Retaining the unconsumed events of a datagram when
-  publication backpressure blocks ingestion partway through.
-- A shared instrument master.
-- Comparing reconstructed books against Planck's own.
+The runtime uses planck-wire Following for data and heartbeats before
+applying events or advancing watermarks. It learns the first managed
+venue in memory. Use --allow-unmanaged-planck only in a closed lab.
+Check RuntimeStats.last_venue_refusal for rejected starts.
+
+The TCP snapshot and replay begin frames are 56 bytes. Recovery inherits
+the UDP floor, requires matching snapshot and replay starts and checks
+the live floor again before commit. A conflicting recovery fails closed.
+A newer UDP generation stops publication. Automatic resnapshot and a
+durable floor across Maxwell restarts remain open.
 
 ## 25. Related Documentation
 

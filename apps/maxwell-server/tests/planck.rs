@@ -104,6 +104,8 @@ fn deleted(order_id: u64) -> [u8; 24] {
 
 fn datagram(sequence: u64, messages: &[&[u8]]) -> Vec<u8> {
     let header = PacketHeader {
+        venue: Default::default(),
+        epoch: 0,
         sequence,
         count: u16::try_from(messages.len()).unwrap(),
         stream_id: STREAM,

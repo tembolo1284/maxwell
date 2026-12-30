@@ -1,15 +1,4 @@
-//! Cross-language golden tests.
-//!
-//! The byte strings below are copies of two fixture files from
-//! the Planck repository, `tests/fixtures/wire/v3/`, taken at
-//! commit `f29fd5d`, the commit `Cargo.lock` pins. Planck's
-//! C++ test suite rebuilds those files from its own structs on
-//! every run, so they are what a Planck venue really sends.
-//!
-//! These tests prove that Maxwell reads those exact bytes into
-//! the expected Maxwell events. After moving `planck-wire` to
-//! a commit that changes the wire protocol, copy the fixtures
-//! again.
+//! Unmodified Planck C++ wire fixtures from 5472b00.
 
 use maxwell_core::{
     EventEnvelope, ExchangeTimestamp, FeedId, InstrumentId, MarketEvent, OrderAdded, OrderDeleted,
@@ -24,42 +13,21 @@ use maxwell_planck::{
 // Planck fixture bytes
 // ============================================================
 
-/// `md_packet.bin`: a packet header with sequence 1000 on
-/// stream 2, then `MdAddOrder`, `MdExecuted` and `MdDeleted`.
-const MD_PACKET: &str = concat!(
-    "e803000000000000",
-    "0300020000000000",
-    "2000400034120100",
-    "0800000000000100",
-    "42270000e8030000",
-    "04002a36fe9c9717",
-    "2800410034120000",
-    "0800000000000100",
-    "6400000000000000",
-    "fa00000042270000",
-    "05002a36fe9c9717",
-    "1800420034120000",
-    "0800000000000100",
-    "06002a36fe9c9717",
-);
-
-/// `md_heartbeat.bin`: one datagram with no messages.
-const MD_HEARTBEAT: &str = "eb030000000000000000020000000000";
-
+const MD_PACKET: &[u8] = include_bytes!("../../../tests/fixtures/planck/v5/md_packet.bin");
+const MD_HEARTBEAT: &[u8] = include_bytes!("../../../tests/fixtures/planck/v5/md_heartbeat.bin");
+const START: maxwell_planck::VenueStart = maxwell_planck::VenueStart {
+    venue: maxwell_planck::planck_wire::VenueId {
+        history_high: 0x4142434445464748,
+        history_low: 0x5152535455565758,
+        generation: 3,
+    },
+    epoch: 0x2122232425262728,
+};
 // Values Planck's fixture generator writes into those files.
 const STREAM: u16 = 2;
 const SYMBOL: u16 = 0x1234;
 const RESTING_ID: u64 = 0x0001_0000_0000_0008;
 const T0: u64 = 1_700_000_000_000_000_000;
-
-fn hex(text: &str) -> Vec<u8> {
-    assert_eq!(text.len() % 2, 0);
-
-    (0..text.len())
-        .step_by(2)
-        .map(|index| u8::from_str_radix(&text[index..index + 2], 16).unwrap())
-        .collect()
-}
 
 // ============================================================
 // Maxwell side
@@ -83,10 +51,10 @@ fn events() -> Vec<EventEnvelope> {
 
 #[test]
 fn fixtures_have_the_sizes_planck_documents() {
-    assert_eq!(hex(MD_PACKET).len(), 112);
-    assert_eq!(hex(MD_HEARTBEAT).len(), 16);
+    assert_eq!(MD_PACKET.len(), 144);
+    assert_eq!(MD_HEARTBEAT.len(), 48);
 
-    assert!(hex(MD_PACKET).len() <= MAX_DATAGRAM_SIZE);
+    assert!(MD_PACKET.len() <= MAX_DATAGRAM_SIZE);
 }
 
 #[test]
@@ -94,10 +62,11 @@ fn planck_packet_becomes_three_maxwell_events() {
     let mut events = events();
 
     let summary = adapter()
-        .translate_datagram(&hex(MD_PACKET), &mut events)
+        .translate_datagram(MD_PACKET, &mut events)
         .unwrap();
 
     assert!(!summary.is_heartbeat());
+    assert_eq!(summary.start, START);
     assert_eq!(summary.first_sequence, SequenceNumber::new(1_000));
     assert_eq!(summary.count, 3);
     assert_eq!(summary.next_sequence, SequenceNumber::new(1_003));
@@ -159,10 +128,11 @@ fn planck_heartbeat_reports_the_next_sequence() {
     let mut events = events();
 
     let summary = adapter()
-        .translate_datagram(&hex(MD_HEARTBEAT), &mut events)
+        .translate_datagram(MD_HEARTBEAT, &mut events)
         .unwrap();
 
     assert!(summary.is_heartbeat());
+    assert_eq!(summary.start, START);
     assert!(events.is_empty());
     assert_eq!(summary.range(), None);
 
@@ -180,9 +150,9 @@ fn retransmit_request_has_the_heartbeat_layout() {
     // only in its count field.
     let range = SequenceRange::new(SequenceNumber::new(1_003), SequenceNumber::new(1_003)).unwrap();
 
-    let request = RetransmitRequest::new(STREAM, range);
+    let request = RetransmitRequest::for_start(STREAM, range, START);
 
-    let mut expected = hex(MD_HEARTBEAT);
+    let mut expected = MD_HEARTBEAT.to_vec();
 
     expected[8] = 1;
 
@@ -194,17 +164,17 @@ fn retransmit_request_covers_the_packet_fixture() {
     let mut events = events();
 
     let summary = adapter()
-        .translate_datagram(&hex(MD_PACKET), &mut events)
+        .translate_datagram(MD_PACKET, &mut events)
         .unwrap();
 
     // Asking again for exactly what the packet carried.
-    let request = RetransmitRequest::new(STREAM, summary.range().unwrap());
+    let request = RetransmitRequest::for_start(STREAM, summary.range().unwrap(), summary.start);
 
     assert_eq!(request.first_sequence(), summary.first_sequence);
     assert_eq!(request.count(), summary.count);
 
     // The request bytes equal the packet's own header.
-    assert_eq!(request.to_bytes().as_slice(), &hex(MD_PACKET)[..16]);
+    assert_eq!(request.to_bytes().as_slice(), &MD_PACKET[..48]);
 }
 
 #[test]
@@ -213,7 +183,7 @@ fn fixture_for_another_stream_is_rejected() {
     let mut events = events();
 
     assert_eq!(
-        other.translate_datagram(&hex(MD_PACKET), &mut events),
+        other.translate_datagram(MD_PACKET, &mut events),
         Err(AdapterError::UnexpectedStream {
             expected: 5,
             received: STREAM,
@@ -227,9 +197,9 @@ fn fixture_for_another_stream_is_rejected() {
 fn damaged_fixture_yields_no_events() {
     let adapter = adapter();
 
-    for cut in [1, 16, 40, 111] {
+    for cut in 0..MD_PACKET.len() {
         let mut events = events();
-        let bytes = hex(MD_PACKET);
+        let bytes = MD_PACKET;
 
         assert!(
             adapter
@@ -242,11 +212,36 @@ fn damaged_fixture_yields_no_events() {
     }
 
     // A reserved header byte that is not zero.
-    let mut bytes = hex(MD_PACKET);
+    let mut bytes = MD_PACKET.to_vec();
     let mut events = events();
 
-    bytes[12] = 1;
+    bytes[14] = 1;
 
     assert!(adapter.translate_datagram(&bytes, &mut events).is_err());
     assert!(events.is_empty());
+}
+
+#[test]
+fn v5_rejects_legacy_and_oversize() {
+    let mut out = events();
+    adapter().translate_datagram(MD_PACKET, &mut out).unwrap();
+    let saved = out.clone();
+    let mut invalid = MD_PACKET.to_vec();
+    invalid[16..32].fill(0);
+    let mut wrong = MD_PACKET.to_vec();
+    wrong[12] = 4;
+    let mut big = MD_PACKET[..48].to_vec();
+    big[8] = 57;
+    big.extend(MD_PACKET[120..].repeat(57));
+    assert!(big.len() > MAX_DATAGRAM_SIZE);
+    for d in [
+        invalid,
+        wrong,
+        big,
+        [&MD_PACKET[..12], &[0; 4], &MD_PACKET[48..]].concat(),
+        [&MD_HEARTBEAT[..12], &[0; 4]].concat(),
+    ] {
+        assert!(adapter().translate_datagram(&d, &mut out).is_err());
+        assert_eq!(out, saved);
+    }
 }

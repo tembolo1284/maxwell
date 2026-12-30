@@ -23,6 +23,7 @@ use crate::translate::{instrument_of, translate_event};
 /// stream has advanced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PacketSummary {
+    pub start: crate::VenueStart,
     /// Sequence number of the first message in the datagram.
     ///
     /// For a heartbeat, the number the next message will carry.
@@ -151,6 +152,9 @@ impl PlanckAdapter {
         datagram: &[u8],
         events: &mut Vec<EventEnvelope>,
     ) -> Result<PacketSummary, AdapterError> {
+        if datagram.len() > crate::MAX_DATAGRAM_SIZE {
+            return Err(planck_wire::WireError::BadPacket("oversize datagram").into());
+        }
         let packet = Packet::parse(datagram)?;
         let header = packet.header;
 
@@ -180,6 +184,10 @@ impl PlanckAdapter {
         }
 
         Ok(PacketSummary {
+            start: crate::VenueStart {
+                venue: header.venue,
+                epoch: header.epoch,
+            },
             first_sequence: SequenceNumber::new(header.sequence),
             count: header.count,
             next_sequence: SequenceNumber::new(header.next_sequence()),
@@ -245,6 +253,8 @@ mod tests {
 
     fn datagram(sequence: u64, stream_id: u16, messages: &[&[u8]]) -> Vec<u8> {
         let header = PacketHeader {
+            venue: Default::default(),
+            epoch: 0,
             sequence,
             count: u16::try_from(messages.len()).unwrap(),
             stream_id,

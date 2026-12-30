@@ -385,19 +385,9 @@ protocol. It is maintained beside the C++ headers it mirrors
 and is verified against bytes the C++ code produces. It has
 no dependencies of its own.
 
-Cargo.lock pins the Planck commit. To adopt a newer one:
-
-```bash
-cargo update -p planck-wire
-```
-
-### Current Boundaries
-
-The adapter translates bytes it is given. It opens no socket.
-
-Receiving the live Planck feed, requesting retransmission
-in Planck's format, and choosing a session identifier when
-a venue restarts remain future work.
+The manifest and lock pin planck-wire 0.5.1 to 5472b00. Update the revision,
+lock and golden fixtures together. The adapter exposes VenueStart in each
+packet summary. The server owns sockets, Following and recovery.
 
 ## 12B. maxwell-coinbase
 

@@ -46,6 +46,13 @@ pub mod translate;
 /// adapter need not declare the dependency a second time.
 pub use planck_wire;
 
+/// Identifies one start of a Planck venue on both transports.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VenueStart {
+    pub venue: planck_wire::VenueId,
+    pub epoch: u64,
+}
+
 pub use adapter::{PacketSummary, PlanckAdapter};
 pub use error::AdapterError;
 pub use retransmit::{MAX_RETRANSMIT_COUNT, RETRANSMIT_REQUEST_SIZE, RetransmitRequest};
@@ -56,7 +63,7 @@ pub const MAX_DATAGRAM_SIZE: usize = planck_wire::MAX_DATAGRAM_SIZE;
 
 /// Most messages one Planck datagram can carry.
 ///
-/// A datagram holds a 16 byte header followed by messages of
+/// A datagram holds a 48 byte header followed by messages of
 /// at least 24 bytes each. A buffer of this many events never
 /// reallocates while translating a datagram.
 pub const MAX_EVENTS_PER_DATAGRAM: usize =

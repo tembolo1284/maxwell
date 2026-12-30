@@ -51,6 +51,12 @@ fn order(id: u64, qty: u32) -> MdAddOrder {
 fn begin(orders: u32) -> SnapshotBegin {
     SnapshotBegin {
         stream_id: STREAM,
+        venue: maxwell_planck::planck_wire::VenueId {
+            history_high: 1,
+            history_low: 2,
+            generation: 3,
+        },
+        epoch: 4,
         last_sequence: 42,
         orders,
     }
@@ -188,6 +194,12 @@ fn replay_accepts_partial_response_with_all_event_types() {
     };
     let mut response = ReplayBegin {
         stream_id: STREAM,
+        venue: maxwell_planck::planck_wire::VenueId {
+            history_high: 1,
+            history_low: 2,
+            generation: 3,
+        },
+        epoch: 4,
         first_sequence: 43,
         count: 3,
     }
@@ -219,6 +231,12 @@ fn replay_rejects_wrong_sequence_or_count() {
     for (first_sequence, count) in [(44, 1), (43, 0), (43, 9)] {
         let response = ReplayBegin {
             stream_id: STREAM,
+            venue: maxwell_planck::planck_wire::VenueId {
+                history_high: 1,
+                history_low: 2,
+                generation: 3,
+            },
+            epoch: 4,
             first_sequence,
             count,
         }
@@ -278,4 +296,49 @@ fn silent_server_times_out() {
         });
         worker.join().unwrap();
     });
+}
+
+#[test]
+fn v5_tcp_vectors() {
+    let req = include_bytes!("../../../tests/fixtures/planck/v5/snapshot_request.bin");
+    let stream = include_bytes!("../../../tests/fixtures/planck/v5/recovery_snapshot_stream.bin");
+    let s = serve(req, stream, |addr| client(addr).snapshot(2)).unwrap();
+    assert_eq!((s.last_sequence, s.orders.len()), (0x010203040506, 2));
+    assert_eq!(s.start.venue.generation, 3);
+    assert_eq!(s.start.epoch, 0x2122232425262728);
+    let req = include_bytes!("../../../tests/fixtures/planck/v5/replay_request.bin");
+    let head = include_bytes!("../../../tests/fixtures/planck/v5/replay_begin.bin");
+    assert_eq!(head.len(), 56);
+    let mut reply = head.to_vec();
+    reply.extend_from_slice(
+        &include_bytes!("../../../tests/fixtures/planck/v5/md_packet.bin")[48..],
+    );
+    let r = serve(req, &reply, |addr| {
+        PlanckRecoveryClient::new(addr, TIMEOUT, 8, 512)
+            .unwrap()
+            .replay(2, 0x010203040507, 300)
+    })
+    .unwrap();
+    assert_eq!(r.start, s.start);
+    assert_eq!(r.messages.len(), 3);
+}
+
+#[test]
+fn v5_tcp_rejects_old_headers() {
+    let mut b = begin(0).to_bytes();
+    assert_eq!(b.len(), 56);
+    assert!(snapshot_response(&b[..55]).is_err());
+    b[0] = 24;
+    assert!(matches!(
+        snapshot_response(&b[..24]),
+        Err(RecoveryClientError::Wire(_))
+    ));
+    let mut r = include_bytes!("../../../tests/fixtures/planck/v5/replay_begin.bin").to_vec();
+    r[0] = 24;
+    assert!(matches!(
+        serve(&ReplayRequest::new(2, 43, 1).to_bytes(), &r[..24], |addr| {
+            client(addr).replay(2, 43, 1)
+        }),
+        Err(RecoveryClientError::Wire(_))
+    ));
 }

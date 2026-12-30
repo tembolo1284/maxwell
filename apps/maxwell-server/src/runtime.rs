@@ -42,6 +42,7 @@ use maxwell_core::{
     EventEnvelope, FeedId, Instrument, InstrumentConfig, InstrumentId, MonotonicTimestamp, Price,
     Quantity, SequenceNumber, SessionId, StreamId,
 };
+use maxwell_planck::planck_wire::{Following, Verdict};
 use maxwell_planck::{
     MAX_EVENTS_PER_DATAGRAM, MAX_RETRANSMIT_COUNT, PlanckAdapter,
     RetransmitRequest as PlanckRetransmitRequest,
@@ -343,6 +344,8 @@ pub struct RuntimeConfig {
     pub tcp_recovery: Option<TcpRecoveryConfig>,
 
     pub format: FeedFormat,
+    /// Permit unmanaged venues in a closed lab.
+    pub allow_unmanaged_planck: bool,
     pub feed: FeedId,
     pub udp: UdpConfig,
     pub poll_interval: Duration,
@@ -371,6 +374,7 @@ impl RuntimeConfig {
             retransmit: None,
             tcp_recovery: None,
             format: FeedFormat::Native,
+            allow_unmanaged_planck: false,
             feed,
             udp: UdpConfig::default(),
             poll_interval: DEFAULT_POLL_INTERVAL,
@@ -390,6 +394,11 @@ impl RuntimeConfig {
     /// a stream identifier above sixteen bits, or asked to
     /// stop on a final watermark.
     pub fn validate(&self) -> ServerResult<()> {
+        if self.allow_unmanaged_planck && self.format != FeedFormat::Planck {
+            return Err(ServerError::InvalidConfig(
+                "--allow-unmanaged-planck needs --feed planck",
+            ));
+        }
         if let Some(config) = self.tcp_recovery {
             if self.format != FeedFormat::Planck {
                 return Err(ServerError::InvalidConfig(
@@ -473,6 +482,8 @@ pub struct RuntimeStats {
 
     /// Datagrams that failed decoding or validation.
     pub rejected: u64,
+    /// Most recent Planck identity rejection.
+    pub last_venue_refusal: Option<Verdict>,
 
     /// Datagrams from an address other than the producer.
     pub foreign: u64,
@@ -535,6 +546,7 @@ pub struct Runtime {
     buffer: ReceiveBuffer,
     control: [u8; CONTROL_SIZE],
     planck: Option<PlanckAdapter>,
+    following: Following,
     planck_events: Vec<EventEnvelope>,
     tcp_attempt: Option<TcpRecoveryRuntime>,
     started: Instant,
@@ -610,6 +622,10 @@ impl Runtime {
             control: [0; CONTROL_SIZE],
             planck,
             planck_events,
+            following: Following {
+                allow_unmanaged: config.allow_unmanaged_planck,
+                ..Following::default()
+            },
             tcp_attempt: None,
             started,
             last_datagram: None,
@@ -874,6 +890,24 @@ impl Runtime {
             return Ok(());
         };
 
+        // Check even empty packets before they can move a watermark.
+        match self
+            .following
+            .take(&summary.start.venue, summary.start.epoch)
+        {
+            Verdict::Same | Verdict::First => {}
+            Verdict::Newer => {
+                // No state from the previous start may be reused.
+                self.server.fail();
+                return Err(ServerError::RecoveryUnavailable);
+            }
+            reason => {
+                self.stats.rejected += 1;
+                self.stats.last_venue_refusal = Some(reason);
+                return Ok(());
+            }
+        }
+
         if summary.is_heartbeat() {
             self.stats.heartbeats += 1;
             self.producer = Some(source);
@@ -976,7 +1010,8 @@ impl Runtime {
                 let stream = u16::try_from(self.config.feed.stream_id.raw())
                     .map_err(|_| ServerError::InvalidConfig("invalid TCP recovery stream"))?;
                 let now = self.now();
-                let coordinator = self.server.begin_tcp_recovery(config, stream, 0, now)?;
+                let mut coordinator = self.server.begin_tcp_recovery(config, stream, 0, now)?;
+                coordinator.following = self.following;
                 match TcpRecoveryRuntime::new(coordinator, config, Duration::from_secs(60)) {
                     Ok(attempt) => self.tcp_attempt = Some(attempt),
                     Err(error) => {
@@ -999,7 +1034,15 @@ impl Runtime {
             let stream_id = u16::try_from(request.feed.stream_id.raw())
                 .map_err(|_| ServerError::InvalidConfig("planck stream identifier too large"))?;
 
-            let datagram = PlanckRetransmitRequest::new(stream_id, request.range).to_bytes();
+            let datagram = PlanckRetransmitRequest::for_start(
+                stream_id,
+                request.range,
+                maxwell_planck::VenueStart {
+                    venue: self.following.venue,
+                    epoch: self.following.epoch,
+                },
+            )
+            .to_bytes();
 
             matches!(
                 self.socket.send_to(&datagram, destination)?,
@@ -1127,6 +1170,12 @@ impl Runtime {
                     return Err(error);
                 }
             };
+
+            // UDP may have learned the epoch while the worker was running.
+            if !candidate.matches_live_start(&mut self.following) {
+                let _ = self.server.abort_tcp_recovery();
+                return Err(ServerError::RecoveryUnavailable);
+            }
             self.server.commit_tcp_recovery(candidate, self.now())?;
             self.stats.resynchronizations += 1;
         }
@@ -1140,7 +1189,7 @@ impl Runtime {
         writeln!(
             log,
             "status elapsed_ms={} lifecycle={} synchronized={} next_expected={} \
-             datagrams={} events={} duplicates={} rejected={} retransmit_requests={}",
+             datagrams={} events={} duplicates={} rejected={} retransmit_requests={} venue_refusal={:?}",
             self.started.elapsed().as_millis(),
             status.lifecycle,
             status.synchronized,
@@ -1150,6 +1199,7 @@ impl Runtime {
             stats.duplicates,
             stats.rejected,
             stats.retransmit_requests,
+            stats.last_venue_refusal,
         )
     }
 
@@ -1244,6 +1294,7 @@ impl RunOptions {
         // one with the other format is reported, not ignored.
         let mut native_market_option = false;
         let mut planck_market_option = false;
+        let mut allow_unmanaged_planck = false;
         let mut exit_on_final = false;
         let mut idle_timeout = None;
         let mut status_interval = None;
@@ -1279,6 +1330,7 @@ impl RunOptions {
                 "--stream-id" => stream_id = Some(value(args, "invalid --stream-id")?),
                 "--session-id" => session_id = value(args, "invalid --session-id")?,
                 "--exit-on-final" => exit_on_final = true,
+                "--allow-unmanaged-planck" => allow_unmanaged_planck = true,
                 "--idle-timeout-ms" => {
                     idle_timeout = Some(Duration::from_millis(value(
                         args,
@@ -1379,6 +1431,7 @@ impl RunOptions {
         let mut runtime = RuntimeConfig::new(listen, feed);
 
         runtime.format = format;
+        runtime.allow_unmanaged_planck = allow_unmanaged_planck;
         runtime.producer = producer;
         runtime.retransmit = retransmit;
         runtime.tcp_recovery = tcp_recovery;
@@ -1437,6 +1490,7 @@ Usage:
 Feed:
   --listen <ADDR>                 Local UDP address for the feed
   --feed <FORMAT>                 native or planck. Default: native
+  --allow-unmanaged-planck        Accept unmanaged v5 venues in a closed lab
   --producer <ADDR>               Producer address. Other sources are ignored.
                                   Default: learned from the feed.
   --retransmit <ADDR>             Where retransmission requests are sent.
@@ -1703,6 +1757,7 @@ mod tests {
 
     #[test]
     fn parses_planck_options() {
+        assert!(parse(&["--listen", "127.0.0.1:30001", "--allow-unmanaged-planck"]).is_err());
         let options = parse(&[
             "--listen",
             "127.0.0.1:30001",
@@ -1722,6 +1777,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(options.runtime.format, FeedFormat::Planck);
+        assert!(!options.runtime.allow_unmanaged_planck);
 
         assert_eq!(
             options.runtime.retransmit,

@@ -169,7 +169,9 @@ claiming live Planck interoperability.
 Those vectors exist. They are the fixture files in the
 Planck repository under tests/fixtures/wire/, checked by
 Planck's C++ suite and by the planck-wire crate's tests.
-They are run from the Planck repository, not from this one.
+Maxwell also checks six copies from Planck 5472b00 under
+tests/fixtures/planck/v5. Run cargo test --locked -p maxwell-planck
+-p maxwell-server for byte, loopback and identity checks.
 
 Maxwell's own Planck tests verify:
 

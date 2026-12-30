@@ -211,7 +211,7 @@ impl<D: UpstreamDecoder> Server<D> {
     /// A fatal processing failure terminates the runtime.
     ///
     /// No further upstream events may be accepted.
-    fn fail(&mut self) {
+    pub(crate) fn fail(&mut self) {
         self.pipeline.invalidate();
 
         if !self.state.is_terminal() {

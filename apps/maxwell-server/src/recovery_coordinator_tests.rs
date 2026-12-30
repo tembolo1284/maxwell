@@ -51,6 +51,14 @@ fn row(symbol_id: u16, order_id: u64) -> MdAddOrder {
 
 fn snapshot(last_sequence: u64, orders: Vec<MdAddOrder>) -> PlanckSnapshot {
     PlanckSnapshot {
+        start: maxwell_planck::VenueStart {
+            venue: maxwell_planck::planck_wire::VenueId {
+                history_high: 1,
+                history_low: 2,
+                generation: 3,
+            },
+            epoch: 4,
+        },
         stream_id: 2,
         last_sequence,
         orders,
@@ -72,6 +80,14 @@ fn coordinator(observed: u64, limit: usize) -> RecoveryCoordinator {
 }
 fn batch(first_sequence: u64, ids: &[u64]) -> RecoveryResponse {
     RecoveryResponse::Replay(PlanckReplay {
+        start: maxwell_planck::VenueStart {
+            venue: maxwell_planck::planck_wire::VenueId {
+                history_high: 1,
+                history_low: 2,
+                generation: 3,
+            },
+            epoch: 4,
+        },
         stream_id: 2,
         first_sequence,
         messages: ids
@@ -220,4 +236,40 @@ fn conflicting_duplicate_is_terminal() {
     c.push_live(event(22, 12)).unwrap();
     assert!(c.push_live(event(22, 13)).is_err());
     assert_eq!(c.state(), RecoveryState::Failed);
+}
+
+#[test]
+fn v5_epoch_learned_during_recovery() {
+    let mut c = coordinator(20, 8);
+    let id = snapshot(20, vec![]).start.venue;
+    c.following.take(&id, 0);
+    let mut live = c.following;
+    begin(&mut c, &empty_manager());
+    let mut other = live;
+    other.take(&id, 5);
+    assert!(!c.matches_live_start(&mut other));
+    assert_eq!(other.epoch, 5);
+    assert!(c.matches_live_start(&mut live));
+    assert_eq!(live.epoch, 4);
+}
+#[test]
+fn v5_recovery_refuses_changed_start() {
+    let books = empty_manager();
+    let mut c = coordinator(21, 8);
+    let mut s = snapshot(20, vec![]);
+    c.following.take(&s.start.venue, s.start.epoch);
+    s.start.epoch += 1;
+    c.next_job().unwrap();
+    assert!(c.accept(&books, Ok(RecoveryResponse::Snapshot(s))).is_err());
+    assert!(c.finish().is_err());
+
+    let mut c = coordinator(21, 8);
+    begin(&mut c, &books);
+    c.next_job().unwrap();
+    let RecoveryResponse::Replay(mut r) = batch(21, &[11]) else {
+        unreachable!()
+    };
+    r.start.venue.generation += 1;
+    assert!(c.accept(&books, Ok(RecoveryResponse::Replay(r))).is_err());
+    assert!(c.finish().is_err());
 }

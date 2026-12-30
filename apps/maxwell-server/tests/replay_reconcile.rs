@@ -49,6 +49,14 @@ fn row(symbol_id: u16, order_id: u64) -> MdAddOrder {
 
 fn snapshot(last_sequence: u64, orders: Vec<MdAddOrder>) -> PlanckSnapshot {
     PlanckSnapshot {
+        start: maxwell_planck::VenueStart {
+            venue: maxwell_planck::planck_wire::VenueId {
+                history_high: 1,
+                history_low: 2,
+                generation: 3,
+            },
+            epoch: 4,
+        },
         stream_id: 2,
         last_sequence,
         orders,
@@ -67,6 +75,14 @@ fn candidate(current: &BookManager) -> ReplayCandidate {
 }
 fn batch(first_sequence: u64, ids: &[u64]) -> PlanckReplay {
     PlanckReplay {
+        start: maxwell_planck::VenueStart {
+            venue: maxwell_planck::planck_wire::VenueId {
+                history_high: 1,
+                history_low: 2,
+                generation: 3,
+            },
+            epoch: 4,
+        },
         stream_id: 2,
         first_sequence,
         messages: ids
@@ -129,5 +145,14 @@ fn foreign_replay_rejected() {
     let mut replay = batch(21, &[11]);
     replay.stream_id = 3;
     assert!(c.apply_replay(&replay).is_err());
+    assert!(c.finish(20).is_err());
+}
+
+#[test]
+fn v5_mixed_replay_poisons_candidate() {
+    let mut c = candidate(&empty_manager());
+    let mut r = batch(21, &[11]);
+    r.start.epoch += 1;
+    assert!(c.apply_replay(&r).is_err());
     assert!(c.finish(20).is_err());
 }

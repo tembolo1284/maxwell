@@ -10,9 +10,8 @@ maxwell-core = { path = "../maxwell-core" }
 
 # The Planck wire protocol. The crate lives in the Planck
 # repository, beside the C++ headers it mirrors, and has no
-# dependencies of its own. Cargo.lock pins the commit. Move
-# to a newer one with: cargo update -p planck-wire
-planck-wire = { git = "https://github.com/tembolo1284/planck" }
+# dependencies of its own. Pin the revision used in the Faraday v5 drill.
+planck-wire = { git = "https://github.com/tembolo1284/planck", rev = "5472b002027175af6dc2c3598f74e94262b6a789", version = "=0.5.1" }
 
 [lints]
 workspace = true

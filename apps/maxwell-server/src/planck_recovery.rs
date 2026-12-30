@@ -56,6 +56,7 @@ type Result<T> = std::result::Result<T, RecoveryClientError>;
 /// Snapshot rows retain venue order, including FIFO ordering within levels.
 #[derive(Debug)]
 pub struct PlanckSnapshot {
+    pub start: maxwell_planck::VenueStart,
     pub stream_id: u16,
     pub last_sequence: u64,
     pub orders: Vec<MdAddOrder>,
@@ -64,6 +65,7 @@ pub struct PlanckSnapshot {
 /// Replay messages have implicit consecutive upstream sequence numbers.
 #[derive(Debug)]
 pub struct PlanckReplay {
+    pub start: maxwell_planck::VenueStart,
     pub stream_id: u16,
     pub first_sequence: u64,
     pub messages: Vec<MdMessage>,
@@ -129,6 +131,10 @@ impl PlanckRecoveryClient {
             return Err(RecoveryClientError::Invalid("snapshot end mismatch"));
         }
         Ok(PlanckSnapshot {
+            start: maxwell_planck::VenueStart {
+                venue: begin.venue,
+                epoch: begin.epoch,
+            },
             stream_id,
             last_sequence: begin.last_sequence,
             orders,
@@ -170,6 +176,10 @@ impl PlanckRecoveryClient {
             });
         }
         Ok(PlanckReplay {
+            start: maxwell_planck::VenueStart {
+                venue: begin.venue,
+                epoch: begin.epoch,
+            },
             stream_id,
             first_sequence,
             messages,

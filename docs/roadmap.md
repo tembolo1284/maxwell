@@ -518,18 +518,15 @@ Complete:
 - Reconcile sequence ownership.
 - Reconcile timestamp semantics.
 - Implement the required adapter.
-- Add binary golden-vector tests. These live in the Planck
-  repository, beside the planck-wire crate.
-- Rebuild a book from Planck datagrams in an integration
-  test.
+- Check Planck v5 golden bytes for UDP and TCP recovery.
+- Rebuild a book and request retransmission over loopback.
+- Apply Following before using UDP or installing TCP state.
 
-Remaining:
+Remaining
 
-- Receive the Planck feed from a socket in the server
-  runtime.
-- Retain unconsumed events when ingestion is blocked
-  partway through a datagram.
-- Request retransmission in Planck's format.
+- Recover automatically on newer generations and retain the floor across restarts.
+- Retain unconsumed events under backpressure.
+
 - Assign session identity across venue restarts.
 - Introduce a shared instrument master.
 - Validate live event ingestion.
