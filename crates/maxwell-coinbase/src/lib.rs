@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Coinbase spot L2, CDE monthly metadata and Deribit linear perpetual observations.
+//! Coinbase spot L2, CDE monthly metadata and Deribit perpetuals and options.
 
 use maxwell_core::{
     ExchangeTimestamp, FeedId, Price, PriceLevelUpdated, Quantity, SequenceNumber, Side,
@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 pub mod align;
 pub mod dated;
+pub mod options;
 pub mod perp;
 mod product;
 pub use product::{Increments, Product};

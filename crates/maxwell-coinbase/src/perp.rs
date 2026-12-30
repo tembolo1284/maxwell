@@ -1,5 +1,4 @@
 //! Deribit linear USDC perpetual tickers. All absolute times are UTC Unix ns.
-use crate::wire::atoms;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
@@ -75,30 +74,8 @@ struct Ticker<'a> {
     _other: serde::de::IgnoredAny,
 }
 
-// Raw JSON number tokens preserve exponents and avoid binary rounding.
 fn exact(raw: &RawValue, dp: i32) -> Result<i64, Error> {
-    let text = raw.get();
-    if text.len() > 64 {
-        return Err(Error::Decimal);
-    }
-    let (negative, s) = text.strip_prefix('-').map_or((false, text), |s| (true, s));
-    let (m, e) = match s.split_once(['e', 'E']) {
-        None => (s, 0),
-        Some((m, e)) => (m, e.parse::<i8>().map_err(|_| Error::Decimal)?),
-    };
-    let scale = dp + i32::from(e);
-    let mut n = atoms(m, scale.max(0) as usize).map_err(|_| Error::Decimal)?;
-    if scale < 0 && n != 0 {
-        let divisor = 10u64
-            .checked_pow(scale.unsigned_abs())
-            .ok_or(Error::Decimal)?;
-        if !n.is_multiple_of(divisor) {
-            return Err(Error::Decimal);
-        }
-        n /= divisor;
-    }
-    let value = i64::try_from(n).map_err(|_| Error::Decimal)?;
-    Ok(if negative { -value } else { value })
+    crate::wire::exact(raw, dp).map_err(|_| Error::Decimal)
 }
 
 /// Independent exclusive age limits from the shared venue timestamp.

@@ -3,6 +3,7 @@ use maxwell_core::{
     ExchangeTimestamp, FeedId, Price, PriceLevelUpdated, Quantity, SequenceNumber, Side,
 };
 use serde::Deserialize;
+use serde_json::value::RawValue;
 
 // Flatten permits venue extensions and makes Serde require objects, not positional arrays.
 #[derive(Deserialize)]
@@ -34,6 +35,32 @@ struct Row<'a> {
     new_quantity: &'a str,
     #[serde(flatten)]
     _extra: serde::de::IgnoredAny,
+}
+
+// Raw JSON number tokens preserve exponents and avoid binary rounding.
+pub(super) fn exact(raw: &RawValue, dp: i32) -> Result<i64, Error> {
+    let text = raw.get();
+    if text.len() > 64 {
+        return Err(Error::Decimal);
+    }
+    let (negative, s) = text.strip_prefix('-').map_or((false, text), |s| (true, s));
+    let (m, e) = match s.split_once(['e', 'E']) {
+        None => (s, 0),
+        Some((m, e)) => (m, e.parse::<i8>().map_err(|_| Error::Decimal)?),
+    };
+    let scale = dp + i32::from(e);
+    let mut n = atoms(m, scale.max(0) as usize).map_err(|_| Error::Decimal)?;
+    if scale < 0 && n != 0 {
+        let divisor = 10u64
+            .checked_pow(scale.unsigned_abs())
+            .ok_or(Error::Decimal)?;
+        if !n.is_multiple_of(divisor) {
+            return Err(Error::Decimal);
+        }
+        n /= divisor;
+    }
+    let value = i64::try_from(n).map_err(|_| Error::Decimal)?;
+    Ok(if negative { -value } else { value })
 }
 
 pub(super) fn atoms(text: &str, scale: usize) -> Result<u64, Error> {

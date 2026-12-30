@@ -764,7 +764,9 @@ advanced production feature is complete.
   mark, index and current funding fields and age limits.
 - 15 [aligns research pairs](coinbase-alignment.md) for spot versus CDE front
   month or Deribit USDC perpetuals with explicit FX and timing checks.
-- 16 is proposed for option identities, exact strikes, units and UTC expiries.
+- 16 validates [Deribit option contracts](coinbase-options.md) across five
+  families with exact units, canonical instrument names and UTC expiry.
+- 17 is proposed for timestamped option chain snapshots and replay.
 
 Coordinate contract identifiers and units with Pauli and RiskRT after
 BTC sell and ETH and SOL spot onboarding. Maxwell owns market data only.
