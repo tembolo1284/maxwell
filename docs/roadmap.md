@@ -766,7 +766,9 @@ advanced production feature is complete.
   month or Deribit USDC perpetuals with explicit FX and timing checks.
 - 16 validates [Deribit option contracts](coinbase-options.md) across five
   families with exact units, canonical instrument names and UTC expiry.
-- 17 is proposed for timestamped option chain snapshots and replay.
+- 17 reconstructs [Deribit option snapshots](coinbase-chain.md) with exact
+  prices, venue IVs, Greeks, time limits and deterministic replay.
+- 18 is proposed for incremental option quotes and stream recovery.
 
 Coordinate contract identifiers and units with Pauli and RiskRT after
 BTC sell and ETH and SOL spot onboarding. Maxwell owns market data only.

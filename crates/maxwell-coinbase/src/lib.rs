@@ -8,6 +8,7 @@ use maxwell_sequencer::{SequenceTracker, SequencerError};
 use std::collections::BTreeMap;
 
 pub mod align;
+pub mod chain;
 pub mod dated;
 pub mod options;
 pub mod perp;
