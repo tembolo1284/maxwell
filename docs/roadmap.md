@@ -762,8 +762,9 @@ advanced production feature is complete.
   contract units, UTC expiry and deterministic front-month changes.
 - 14 validates [linear USDC perpetuals](coinbase-perp.md) offline with separate
   mark, index and current funding fields and age limits.
-- 15 will align spot and derivative observations for basis and carry research
-  in Dirac and FerrumQuant. Reject stale or mismatched legs.
+- 15 [aligns research pairs](coinbase-alignment.md) for spot versus CDE front
+  month or Deribit USDC perpetuals with explicit FX and timing checks.
+- 16 is proposed for option identities, exact strikes, units and UTC expiries.
 
 Coordinate contract identifiers and units with Pauli and RiskRT after
 BTC sell and ETH and SOL spot onboarding. Maxwell owns market data only.

@@ -436,3 +436,46 @@ mod publication {
         assert_eq!(w.spot(ms(3), false), Err(Fault::Closed));
     }
 }
+
+#[test]
+fn align_heartbeat() {
+    use maxwell_coinbase::{
+        Product,
+        align::*,
+        perp::{Ages, Perp},
+    };
+    let mut w = ready();
+    let at = AsOf {
+        product: Product::BtcUsd,
+        session: SessionId::new(1),
+        now_ns: WALL,
+        spot_age_ns: 1,
+        max_skew_ns: 0,
+    };
+    let ages = Ages {
+        mark_ns: 1,
+        index_ns: 1,
+        funding_ns: 1,
+    };
+    let json = include_str!("data/perp.jsonl")
+        .lines()
+        .next()
+        .unwrap()
+        .replace("1798574446918", "10000");
+    let p = Perp::Btc
+        .observe(json.as_bytes(), WALL, WALL, ages)
+        .unwrap();
+    let fx = Fx {
+        pair: "USDC-USD",
+        stamp: Stamp {
+            source_ns: WALL,
+            received_ns: WALL,
+        },
+        usd_per_usdc_e8: 100_000_000,
+    };
+    let run = |s| at.perpetual(s, Some(p), ages, Some(fx), 1);
+    assert_eq!(run(w.spot(ms(0), false).unwrap()), Err(Error::Book));
+    w.ingest(ms(0), WALL, &raw(5, "update", 3)).unwrap();
+    run(w.spot(ms(0), false).unwrap()).unwrap();
+    assert_eq!(run(w.spot(ms(0), true).unwrap()), Err(Error::Book));
+}

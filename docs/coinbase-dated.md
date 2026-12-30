@@ -49,5 +49,5 @@ The caller owns time quality, snapshot validation and session sequencing.
 
 This fixed set requires review before adding further maturities. Live
 discovery, trading calendars, feed sessions, CDE perpetual marks and
-spot alignment remain open. Keep streams 8 through 11 and v1, v2 and
+live dated quotes remain open. Keep streams 8 through 11 and v1, v2 and
 SPOT1 dedicated to spot. Maxwell never rolls a position or sends an order.

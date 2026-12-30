@@ -131,6 +131,12 @@ pub struct Observation {
 impl Observation {
     /// Recheck at the consumer's decision time, including transport delay.
     pub fn check(&self, now_ns: u64, limits: Ages) -> Result<(), Error> {
+        if self.mark_e8 <= 0
+            || self.index_e8 <= 0
+            || self.funding.rate_e12.unsigned_abs() > 50_000_000_000
+        {
+            return Err(Error::Decimal);
+        }
         if self.source_ns == 0
             || self.source_ns > self.received_ns
             || self.received_ns > now_ns
@@ -182,9 +188,6 @@ impl Perp {
         let mark_e8 = exact(t.mark_price, 8)?;
         let index_e8 = exact(t.index_price, 8)?;
         let rate_e12 = exact(t.current_funding, 12)?;
-        if mark_e8 <= 0 || index_e8 <= 0 || rate_e12.unsigned_abs() > 50_000_000_000 {
-            return Err(Error::Decimal);
-        }
         let o = Observation {
             instrument: self,
             source_ns,
