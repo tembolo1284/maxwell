@@ -1,4 +1,5 @@
 //! Complete, ordered snapshots for one registered Deribit option family.
+pub mod stream;
 use crate::{
     options::{Contract, Family, Key, Registry, Right},
     wire,
@@ -9,6 +10,8 @@ use std::collections::BTreeMap;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
+    Session,
+    Conflict,
     Capacity,
     Schema,
     Identity,
@@ -49,10 +52,10 @@ pub struct Greeks {
     pub rho_e8: i64,
 }
 #[derive(Debug, PartialEq, Eq)]
-pub struct Quote<'a> {
+pub struct Quote<'a, S = u64> {
     pub contract: &'a Contract<'a>,
     pub source_ns: u64,
-    pub sent_ns: u64,
+    pub sent_ns: S,
     pub received_ns: u64,
     pub bid: Option<Side>,
     pub ask: Option<Side>,
@@ -197,8 +200,21 @@ fn decode<'a>(
             crate::options::Error::Expiry => Error::Expired,
             _ => Error::Identity,
         })?;
+    if c.key.family != family {
+        return Err(Error::Identity);
+    }
+    values(t, c, source_ns, sent_ns, received_ns)
+}
+
+fn values<'a, S>(
+    t: Ticker<'_>,
+    c: &'a Contract<'a>,
+    source_ns: u64,
+    sent_ns: S,
+    received_ns: u64,
+) -> Result<Quote<'a, S>, Error> {
     let series = c.name.rsplitn(3, '-').nth(2).ok_or(Error::Identity)?;
-    if c.key.family != family || t.underlying_index != series {
+    if t.underlying_index != series {
         return Err(Error::Identity);
     }
     let bid = side(c, t.best_bid_price, t.best_bid_amount, t.bid_iv)?;

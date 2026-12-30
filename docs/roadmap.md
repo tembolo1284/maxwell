@@ -768,7 +768,8 @@ advanced production feature is complete.
   families with exact units, canonical instrument names and UTC expiry.
 - 17 reconstructs [Deribit option snapshots](coinbase-chain.md) with exact
   prices, venue IVs, Greeks, time limits and deterministic replay.
-- 18 is proposed for incremental option quotes and stream recovery.
+- 18 [streams Deribit option tickers](coinbase-option-stream.md) with
+  per-contract expiry, socket recovery and bounded offline replay.
 
 Coordinate contract identifiers and units with Pauli and RiskRT after
 BTC sell and ETH and SOL spot onboarding. Maxwell owns market data only.

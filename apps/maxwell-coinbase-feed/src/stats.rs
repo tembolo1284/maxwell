@@ -8,7 +8,7 @@ type Timing = Histogram<864>;
 type Offset = Histogram<6001>;
 const ZERO: i128 = 3_000_000_000;
 
-fn timing() -> Timing {
+pub(super) fn timing() -> Timing {
     Histogram::new(std::array::from_fn(|i| (32 + (i % 32) as u64) << (i / 32)))
         .expect("timing bounds")
 }
