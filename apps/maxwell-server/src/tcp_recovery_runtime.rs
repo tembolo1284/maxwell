@@ -111,7 +111,7 @@ impl TcpRecoveryRuntime {
     pub(crate) fn poll_inner(
         &mut self,
         current: &BookManager,
-        live: Option<&mut maxwell_planck::planck_wire::Following>,
+        live: Option<(&mut crate::floor::Floor, maxwell_core::FeedId)>,
     ) -> ServerResult<Option<RecoveryState>> {
         self.check_deadline()?;
         if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
@@ -128,13 +128,13 @@ impl TcpRecoveryRuntime {
             };
 
             if !std::mem::take(&mut self.retired) {
-                if let (Some(live), Ok(reply)) = (live, &response) {
+                if let (Some((floor, feed)), Ok(reply)) = (live, &response) {
                     use maxwell_planck::planck_wire::Verdict;
                     let id = match reply {
                         RecoveryResponse::Snapshot(s) => s.start,
                         RecoveryResponse::Replay(r) => r.start,
                     };
-                    match live.take(&id.venue, id.epoch) {
+                    match floor.observe(id, feed)? {
                         Verdict::Newer => return Ok(None),
                         Verdict::Same | Verdict::First => {}
                         _ => {

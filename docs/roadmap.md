@@ -522,10 +522,10 @@ Complete:
 - Rebuild a book and request retransmission over loopback.
 - Apply Following before using UDP or installing TCP state.
 - Change sessions and recover automatically across managed Planck restarts.
+- Persist the managed venue identity on disk with explicit create and resume.
 
 Remaining
 
-- Persist the venue floor across Maxwell process restarts.
 - Retain unconsumed events under backpressure.
 - Introduce a shared instrument master.
 - Validate live event ingestion.

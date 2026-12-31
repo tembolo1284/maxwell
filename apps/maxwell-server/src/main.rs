@@ -21,7 +21,7 @@ use maxwell_core::{FeedId, MonotonicTimestamp, SessionId, Side, StreamId};
 
 use maxwell_server::config::ServerConfig;
 use maxwell_server::error::{ServerError, ServerResult};
-use maxwell_server::runtime::{RUN_USAGE, RunOptions};
+use maxwell_server::runtime::{FloorMode, RUN_USAGE, RunOptions};
 use maxwell_server::server::Server;
 
 use signal_hook::consts::{SIGINT, SIGTERM};
@@ -92,6 +92,8 @@ fn print_help() {
          \x20 run [OPTIONS]    Consume a native Maxwell UDP feed\n\
          \n\
          {RUN_USAGE}\n\
+         \x20 --create-planck-floor DIR      Enroll a managed Planck stream in a new directory\n\
+         \x20 --resume-planck-floor DIR      Require a saved stream identity and a fresh snapshot\n\
          \x20 --book-export FILE             Write resting orders CSV after synchronized shutdown\n\
          \n\
          Downstream network sessions are not enabled.",
@@ -191,15 +193,32 @@ fn stop_flag() -> ServerResult<Arc<AtomicBool>> {
     Ok(flag)
 }
 
-/// Extracts the diagnostic option without changing the runtime option parser.
+/// Separate filesystem options from feed configuration.
 fn run_arguments(
     args: impl IntoIterator<Item = String>,
-) -> ServerResult<(RunOptions, Option<PathBuf>)> {
+) -> ServerResult<(RunOptions, Option<PathBuf>, Option<FloorMode>)> {
     let mut args = args.into_iter();
     let mut runtime_args = Vec::new();
     let mut export = None;
+    let mut floor = None;
     while let Some(arg) = args.next() {
-        if arg == "--book-export" {
+        if matches!(
+            arg.as_str(),
+            "--create-planck-floor" | "--resume-planck-floor"
+        ) {
+            if floor.is_some() {
+                return Err(ServerError::InvalidConfig("duplicate Planck floor"));
+            }
+            let dir = args
+                .next()
+                .filter(|s| !s.is_empty() && !s.starts_with("--"))
+                .ok_or(ServerError::InvalidConfig("missing Planck floor directory"))?;
+            floor = Some(if arg == "--create-planck-floor" {
+                FloorMode::Create(dir.into())
+            } else {
+                FloorMode::Resume(dir.into())
+            });
+        } else if arg == "--book-export" {
             if export.is_some() {
                 return Err(ServerError::InvalidConfig("duplicate --book-export"));
             }
@@ -214,7 +233,12 @@ fn run_arguments(
             runtime_args.push(arg);
         }
     }
-    Ok((RunOptions::parse(runtime_args)?, export))
+    if matches!(floor, Some(FloorMode::Resume(_)))
+        && runtime_args.iter().any(|a| a == "--session-id")
+    {
+        return Err(ServerError::InvalidConfig("resume assigns the session"));
+    }
+    Ok((RunOptions::parse(runtime_args)?, export, floor))
 }
 
 /// Exports the actual reconstructed order registries, not published events.
@@ -271,8 +295,11 @@ fn export_book(server: &Server, path: &Path, expected: usize) -> ServerResult<()
 
 /// Consumes a UDP feed until a stop condition holds.
 fn run_feed() -> ServerResult<()> {
-    let (options, book_export) = run_arguments(env::args().skip(2))?;
-    let mut runtime = options.bind()?;
+    let (options, book_export, floor) = run_arguments(env::args().skip(2))?;
+    let mut runtime = match floor {
+        Some(mode) => options.bind_with_floor(&mode)?,
+        None => options.bind()?,
+    };
 
     runtime.stop_on(stop_flag()?);
 
@@ -280,7 +307,7 @@ fn run_feed() -> ServerResult<()> {
         "Maxwell server listening on {} for {} feed {}",
         runtime.local_addr()?,
         options.runtime.format.as_str(),
-        options.runtime.feed,
+        runtime.server().upstream().feed(),
     );
 
     let stdout = io::stdout();
@@ -363,4 +390,29 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+#[test]
+fn floor_arguments() {
+    let parse = |extra: &[&str]| {
+        run_arguments(
+            ["--listen", "127.0.0.1:0"]
+                .into_iter()
+                .chain(extra.iter().copied())
+                .map(str::to_owned),
+        )
+    };
+    let new = "--create-planck-floor";
+    let old = "--resume-planck-floor";
+    for args in [
+        &[new][..],
+        &[old, ""],
+        &[new, old],
+        &[new, "x", old, "y"],
+        &[old, "x", "--session-id", "2"],
+    ] {
+        assert!(parse(args).is_err());
+    }
+    assert!(parse(&[new, "x"]).unwrap().2.is_some());
+    assert!(parse(&[]).unwrap().2.is_none());
 }

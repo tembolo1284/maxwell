@@ -37,11 +37,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+pub use crate::floor::FloorMode;
+use crate::floor::{Floor, next_session};
 use maxwell_core::{
     EventEnvelope, FeedId, Instrument, InstrumentConfig, InstrumentId, MonotonicTimestamp, Price,
     Quantity, SequenceNumber, SessionId, StreamId,
 };
-use maxwell_planck::planck_wire::{Following, Verdict};
+use maxwell_planck::planck_wire::Verdict;
 use maxwell_planck::{
     MAX_EVENTS_PER_DATAGRAM, MAX_RETRANSMIT_COUNT, PlanckAdapter,
     RetransmitRequest as PlanckRetransmitRequest,
@@ -547,7 +549,7 @@ pub struct Runtime {
     buffer: ReceiveBuffer,
     control: [u8; CONTROL_SIZE],
     planck: Option<PlanckAdapter>,
-    following: Following,
+    floor: Floor,
     planck_events: Vec<EventEnvelope>,
     tcp_attempt: Option<TcpRecoveryRuntime>,
     started: Instant,
@@ -623,10 +625,7 @@ impl Runtime {
             control: [0; CONTROL_SIZE],
             planck,
             planck_events,
-            following: Following {
-                allow_unmanaged: config.allow_unmanaged_planck,
-                ..Following::default()
-            },
+            floor: Floor::volatile(config.allow_unmanaged_planck),
             tcp_attempt: None,
             started,
             last_datagram: None,
@@ -895,19 +894,14 @@ impl Runtime {
         let old = self.config.feed;
         let stream =
             u16::try_from(old.stream_id.raw()).map_err(|_| ServerError::RecoveryUnavailable)?;
-        let session = old
-            .session_id
-            .raw()
-            .checked_add(1)
-            .ok_or(ServerError::RecoveryUnavailable)?;
-        let feed = FeedId::new(old.stream_id, SessionId::new(session));
+        let feed = FeedId::new(old.stream_id, next_session(old.session_id)?);
         self.server.restart_planck(feed, now)?;
         self.deferred_request = None;
         self.config.feed = feed;
         self.planck = Some(PlanckAdapter::new(feed));
         let mut coordinator =
             crate::recovery_coordinator::RecoveryCoordinator::new(config, feed, stream, 0, 0)?;
-        coordinator.following = self.following;
+        coordinator.following = self.floor.live;
         if let Some(attempt) = self.tcp_attempt.as_mut() {
             attempt.replace_session(coordinator);
         } else {
@@ -934,10 +928,11 @@ impl Runtime {
         };
 
         // Check even empty packets before they can move a watermark.
-        match self
-            .following
-            .take(&summary.start.venue, summary.start.epoch)
-        {
+        let verdict = self
+            .floor
+            .observe(summary.start, self.config.feed)
+            .inspect_err(|_| self.server.fail_restart())?;
+        match verdict {
             Verdict::Same | Verdict::First => {}
             Verdict::Newer => {
                 self.restart_planck(now)?;
@@ -1056,7 +1051,7 @@ impl Runtime {
                     .map_err(|_| ServerError::InvalidConfig("invalid TCP recovery stream"))?;
                 let now = self.now();
                 let mut coordinator = self.server.begin_tcp_recovery(config, stream, 0, now)?;
-                coordinator.following = self.following;
+                coordinator.following = self.floor.live;
                 match TcpRecoveryRuntime::new(coordinator, config, Duration::from_secs(60)) {
                     Ok(attempt) => self.tcp_attempt = Some(attempt),
                     Err(error) => {
@@ -1083,8 +1078,8 @@ impl Runtime {
                 stream_id,
                 request.range,
                 maxwell_planck::VenueStart {
-                    venue: self.following.venue,
-                    epoch: self.following.epoch,
+                    venue: self.floor.live.venue,
+                    epoch: self.floor.live.epoch,
                 },
             )
             .to_bytes();
@@ -1185,12 +1180,16 @@ impl Runtime {
     /// Returns an error if the socket fails, the server enters
     /// its failed state, or recovery needs a snapshot.
     pub fn step(&mut self) -> ServerResult<Option<StopReason>> {
+        if self.server.state().is_terminal() {
+            return Err(ServerError::InvalidState("runtime stopped"));
+        }
         let result = self.step_inner();
         if (result.is_err() || matches!(&result, Ok(Some(_))))
             && let Some(attempt) = self.tcp_attempt.take()
         {
             attempt.abort();
             let _ = self.server.abort_tcp_recovery();
+            result?;
             return Err(ServerError::RecoveryUnavailable);
         }
         result
@@ -1203,7 +1202,10 @@ impl Runtime {
         self.dispatch_recovery()?;
 
         if let Some(attempt) = self.tcp_attempt.as_mut() {
-            match attempt.poll_inner(self.server.pipeline().books(), Some(&mut self.following))? {
+            match attempt.poll_inner(
+                self.server.pipeline().books(),
+                Some((&mut self.floor, self.config.feed)),
+            )? {
                 None => {
                     self.restart_planck(self.now())?;
                     return Ok(self.stop_reason());
@@ -1225,7 +1227,8 @@ impl Runtime {
             };
 
             // UDP may have learned the epoch while the worker was running.
-            if !candidate.matches_live_start(&mut self.following) {
+            let mut check = self.floor.live;
+            if !candidate.matches_live_start(&mut check) || check != self.floor.live {
                 let _ = self.server.abort_tcp_recovery();
                 return Err(ServerError::RecoveryUnavailable);
             }
@@ -1253,7 +1256,7 @@ impl Runtime {
             stats.rejected,
             stats.retransmit_requests,
             stats.last_venue_refusal,
-            self.following.venue.generation,
+            self.floor.live.venue.generation,
             self.config.feed.session_id.raw(),
             stats.generation_changes,
             stats.resynchronizations,
@@ -1522,6 +1525,33 @@ impl RunOptions {
         config.validate()?;
 
         Ok(config)
+    }
+
+    /// Lock the stream directory and require a new snapshot before publication.
+    ///
+    /// # Errors
+    /// Returns an error for unmanaged feeds, missing TCP recovery, invalid
+    /// state, lock contention, storage failures or runtime setup errors.
+    pub fn bind_with_floor(&self, mode: &FloorMode) -> ServerResult<Runtime> {
+        let mut options = *self;
+        let cfg = &mut options.runtime;
+        cfg.validate()?;
+        if cfg.format != FeedFormat::Planck || cfg.allow_unmanaged_planck {
+            return Err(ServerError::InvalidConfig("floor requires managed Planck"));
+        }
+        let tcp = cfg
+            .tcp_recovery
+            .ok_or(ServerError::InvalidConfig("floor requires --tcp-recovery"))?;
+        let stream = u16::try_from(cfg.feed.stream_id.raw())
+            .map_err(|_| ServerError::InvalidConfig("invalid stream"))?;
+        let mut floor = Floor::open(mode, &mut cfg.feed)?;
+        let mut r = options.bind()?;
+        let mut c = r.server.begin_tcp_recovery(tcp, stream, 0, r.now())?;
+        c.following = floor.live;
+        r.tcp_attempt = Some(TcpRecoveryRuntime::new(c, tcp, Duration::from_secs(60))?);
+        floor.reserve(r.config.feed)?;
+        r.floor = floor;
+        Ok(r)
     }
 
     /// Binds a runtime for these options.

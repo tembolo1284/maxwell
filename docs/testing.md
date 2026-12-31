@@ -193,6 +193,9 @@ the two binary paths. The loopback drill uses a temporary managed
 journal and no orders. One Maxwell process observes generations 1, 2,
 4 and 7, with a new TCP snapshot on each transition. The planck_runtime
 restart tests cover nonempty books, live traffic and replay.
+Run python3 -I -B scripts/planck_floor.py MAXWELL_SERVER PLANCKD to
+kill the subscriber, resume it, then resume after a venue restart.
+Both drills use disposable loopback state.
 
 ## 8. Sequencing Tests
 

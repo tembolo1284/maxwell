@@ -636,9 +636,27 @@ the current watermark can replace the books. Historical events are never
 published as new updates. Subscribers still need their own fresh snapshot.
 
 Without TCP recovery, on session overflow or on recovery failure the
-server stops publishing. Generation and epoch remain process-local.
-The first start still uses the configured session. Restarting Maxwell
-itself does not restore its floor.
+server stops publishing. By default the identity lasts for one process.
+
+### 24.9 Durable Planck identity
+
+Use --create-planck-floor DIR once on a trusted feed. For every subsequent
+run use --resume-planck-floor DIR with the same stream. Both require
+managed Planck and --tcp-recovery. Start the venue first. Each startup
+requires a snapshot. Resume assigns the next local session and a newer
+venue generation advances it again. A failed attempt can consume a session.
+
+Use a separate private local Linux directory per stream. Maxwell locks it
+and saves the first accepted identity, later generations and learned epochs
+before use. Unchanged identities incur no disk I/O. The 56-byte floor file
+contains MWFLOOR1, stream u32, session u64, wire VenueId, epoch u64 and
+CRC32C over the first 52 bytes. Integers are little endian. Epoch zero
+means unknown. File sync, rename and directory sync precede publication.
+
+If the floor is missing or invalid, or next remains after an interrupted
+write, stop and reconcile with the venue before reenrollment. Never delete
+state to bypass refusal. A lock and checksum cannot detect rollback to
+a valid older copy or establish distributed ownership.
 
 ## 25. Related Documentation
 
