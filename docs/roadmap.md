@@ -523,13 +523,13 @@ Complete:
 - Apply Following before using UDP or installing TCP state.
 - Change sessions and recover automatically across managed Planck restarts.
 - Persist the managed venue identity on disk with explicit create and resume.
+- Compare two live loopback books with Planck across subscriber and venue restarts.
 
 Remaining
 
 - Retain unconsumed events under backpressure.
 - Introduce a shared instrument master.
-- Validate live event ingestion.
-- Compare reconstructed state against Planck state.
+- Validate sustained ingestion and state comparison under load.
 
 The contract is recorded in
 [Protocol Specification](protocol.md), section 24.
@@ -653,7 +653,7 @@ Mitigation:
 - Explicit protocol mapping. Complete.
 - Binary golden vectors. Complete, in the Planck repository.
 - The loopback drill runs both processes through managed restarts.
-  Comparing nonempty live books with Planck remains open.
+  Populated books agree at quiescent checkpoints in the two-symbol drill.
 
 ### Sequence Ownership
 

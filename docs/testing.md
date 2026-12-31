@@ -197,6 +197,31 @@ Run python3 -I -B scripts/planck_floor.py MAXWELL_SERVER PLANCKD to
 kill the subscriber, resume it, then resume after a venue restart.
 Both drills use disposable loopback state.
 
+Run the populated book drill with the two matching Planck binaries
+from the pinned revision and a new output directory.
+
+    python3 -I -B scripts/planck_books.py MAXWELL_SERVER PLANCKD PLANCK_CLIENT OUT
+
+The drill starts a disposable managed venue on loopback, one shard
+and two symbols. Synthetic clients stay connected until venue shutdown.
+Disconnecting earlier would cancel their orders. During each comparison
+order flow is paused. Planck exports its authoritative order store and
+Maxwell exports its consistent, synchronized books. OUT retains six CSVs.
+
+- Compare seven resting orders at six price levels after ten live events
+  with both the venue and a subscriber restarted on the same floor.
+  The restarted process must reach sequence 11 with zero live events.
+- Keep Maxwell running over a venue restart. The venue replays ten events
+  and cancels seven orders. Require an empty export at next sequence 18.
+- Enter four fresh orders while Maxwell is offline. Resume by snapshot,
+  sweep two bids, cancel and add. Compare all three remaining orders at
+  next sequence 26 with the second venue export.
+
+Check IDs, instrument, side, ticks, remaining quantity and aggregate
+quantity per price level. The exports do not encode queue position.
+This drill covers quiescent comparisons on loopback. Distributed ownership
+and the coordinated paper rehearsal remain open.
+
 ## 8. Sequencing Tests
 
 Representative input:
