@@ -851,3 +851,20 @@ throughput. Linux wait4 statistics include startup and warmup. The CPU
 list is the inherited affinity mask. Guest context switches cannot explain
 all WSL host delays. No timing thresholds apply. There is no network,
 decoding, persistence or independent consumer thread in this measurement.
+
+### Guest CPU affinity
+
+Run `python3 -I -B scripts/pressure_affinity.py BINARY OUT` with the release
+backpressure executable and a new directory. Each of five rounds pairs the
+inherited mask, CPU 4 and CPU 20 at 1M, 2M and 3M events/s with each reader
+policy. Seed 26 determines order. Each process uses the same warmup and
+8,388,672 measured events as the longer trials.
+
+MAXWELL_SCHED enables Linux test-thread affinity and schedstat samples
+bracketing the timed loop and drain. Runtime and run-queue wait are in ns.
+Slices count scheduling intervals. The two procfs samples include some
+boundary overhead. Guest CPU placement cannot guarantee host core placement.
+A zero wait counter can also mean accounting was unavailable. Process-wide
+resource counts include warmup. The summary takes medians over rounds.
+The paired delta is the median of within-round differences in start p99.9
+relative to the inherited mask. Negative values mean lower delay.

@@ -116,6 +116,8 @@ fn drive<const TRACE: bool>(n: u64, stall: bool, rate: u64, report: bool) {
     let mut work = Vec::with_capacity(if TRACE { 0 } else { n as usize });
     let mut lag = Vec::with_capacity(if TRACE { 0 } else { n as usize });
     let (mut retry, mut blocked) = (0_u64, 0_u64);
+    let measure = TRACE && report && std::env::var_os("MAXWELL_SCHED").is_some();
+    let initial = measure.then(guest_sample);
     let start = Instant::now();
     let ns = || u64::try_from(start.elapsed().as_nanos()).unwrap();
     for i in 1..=n {
@@ -173,6 +175,10 @@ fn drive<const TRACE: bool>(n: u64, stall: bool, rate: u64, report: bool) {
     }
     b.flush(&mut s, timestamp(n + 11), |k| trace.pop(k, 6, rate, ns));
     let elapsed = ns();
+    if let Some(first) = initial {
+        let last = guest_sample();
+        println!("\nGUEST {first} {last}");
+    }
     assert_eq!((a.seen, b.seen), (n, n));
     assert!(s.is_publishable());
     assert_eq!(s.status().publication_watermark, n);
@@ -352,7 +358,21 @@ fn long_trial() {
     let (mode, value) = case.split_once('/').unwrap();
     let stall = mode == "stall";
     let rate = value.parse::<u64>().unwrap();
-    assert!(matches!(mode, "open" | "stall") && matches!(rate, 0 | 2_000_000));
+    assert!(
+        matches!(mode, "open" | "stall") && matches!(rate, 0 | 1_000_000 | 2_000_000 | 3_000_000)
+    );
     drive::<true>(65_600, stall, rate, false);
     drive::<true>(8_388_672, stall, rate, true);
+}
+
+// Opt-in Linux counters for the actual test thread. Keep procfs outside the event loop.
+fn guest_sample() -> String {
+    let status = std::fs::read_to_string("/proc/thread-self/status").unwrap();
+    let mask = status
+        .lines()
+        .find_map(|line| line.strip_prefix("Cpus_allowed_list:"))
+        .unwrap()
+        .trim();
+    let stats = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap();
+    format!("{} {}", mask, stats.trim())
 }
