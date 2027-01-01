@@ -868,3 +868,21 @@ A zero wait counter can also mean accounting was unavailable. Process-wide
 resource counts include warmup. The summary takes medians over rounds.
 The paired delta is the median of within-round differences in start p99.9
 relative to the inherited mask. Negative values mean lower delay.
+
+### Threaded subscriber pressure
+
+    MAXWELL_THREADS=1 cargo test --offline --locked --release -p maxwell-server --test backpressure -- --exact sustained::threaded::trials --nocapture
+
+One producer, one server owner and two consumers use bounded standard
+channels with one sender per channel. The owner keeps both connections.
+Normal sends can block. Each gated group holds B for up to 40 frames
+(16 channel, 16 connection, 8 publisher). A confirms consumption before
+B resumes on a pending publication. Only publication is retried.
+The final group drains on shutdown. Both readers check actual frames.
+
+Each THREADED JSON array gives stall, events, retries, blocked B services,
+wall ns through joins and four arrays of p50/p95/p99/p99.9/max ns.
+Producer timestamps precede blocking input sends. Ingress ends at owner
+receive. Ingest times the server call alone. A and B end at consumer
+receive before validation. These unpaced, instrumented trials include
+scheduling and flow control. They exclude sockets and persistence.

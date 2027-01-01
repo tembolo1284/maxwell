@@ -376,3 +376,6 @@ fn guest_sample() -> String {
     let stats = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap();
     format!("{} {}", mask, stats.trim())
 }
+
+#[path = "threaded.rs"]
+mod threaded;
