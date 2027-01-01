@@ -886,3 +886,28 @@ Producer timestamps precede blocking input sends. Ingress ends at owner
 receive. Ingest times the server call alone. A and B end at consumer
 receive before validation. These unpaced, instrumented trials include
 scheduling and flow control. They exclude sockets and persistence.
+
+### Isolating open-path handoff costs on Linux
+
+Run the release backpressure test executable through
+    python3 scripts/pressure_handoff.py BINARY NEW_REPORT.json
+on the ASUS guest. Each process warms up on 4,160 events on the inherited
+mask. Each trial measures 131,136 events from producer release through
+the last reader validation. Startup, joins and rank calculation are excluded.
+Use the within-round timed control for comparisons with the other modes.
+
+Timed uses 30-second receives on three capacity-16 channels. Input,
+readers and block switch the indicated receives to blocking (block means
+all three). Burst follows a timed receive with up to 15 opportunistic
+reads per lane. It never waits to fill a batch. Cap4 and cap64 resize
+all three channels. Plain disables per-event timing and histograms.
+Relay and relay-block copy the same frame type and validate both streams
+without server processing in the measured loop. Pin uses taskset on
+guest CPUs 4,12,20,28 for producer, owner, A and B, respectively.
+
+Rows contain round, mode, events, wall ns, per-thread counters in that
+role order, burst hits (ingress, A, B) and latency ranks (ingress, ingest,
+A, B). Counters are Linux run ns, runnable wait ns, slices, voluntary
+and involuntary switches. They include the ready handshake. Ranks are
+p50/p95/p99/p99.9/max ns, or empty when unmeasured. Producer timestamps
+precede input sends. Readers timestamp receipt before validation.

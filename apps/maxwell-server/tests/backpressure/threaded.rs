@@ -207,3 +207,6 @@ fn trials() {
         run(n, stall, report);
     }
 }
+
+#[path = "handoff.rs"]
+mod handoff;
