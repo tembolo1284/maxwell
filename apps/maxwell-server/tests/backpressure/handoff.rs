@@ -284,3 +284,6 @@ fn matrix() {
         }
     }
 }
+
+#[path = "batches.rs"]
+mod batches;

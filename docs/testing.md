@@ -911,3 +911,27 @@ A, B). Counters are Linux run ns, runnable wait ns, slices, voluntary
 and involuntary switches. They include the ready handshake. Ranks are
 p50/p95/p99/p99.9/max ns, or empty when unmeasured. Producer timestamps
 precede input sends. Readers timestamp receipt before validation.
+
+### Batched channel transfers
+
+Run the release backpressure binary with the following command.
+
+    python3 scripts/pressure_batches.py BINARY NEW_REPORT.json
+
+Each unpaced trial warms up on 4,160 events and measures 131,136.
+The one, two, four, eight and sixteen cases move that many events per
+channel send. In8 groups only input. Out8 groups only reader deliveries.
+Each channel queues up to 16 events, excluding the local groups being
+filled and consumed. The i4/i64, a4/a64 and b4/b64 controls change only
+one channel's event budget at width one. Memory in bytes can vary.
+Groups flush when full or at end of input. Sparse feeds need a separate
+flush deadline before this approach could be used in a live path.
+
+Rows contain round, case, events, wall ns, widths (input, output),
+event budgets and send counts (input, A, B), thread counters as in the
+handoff trial and nine sets of p50/p95/p99/p99.9/max ns. Input fill
+ends just before send. Ingress ends at group receipt. Ingest measures
+the server call. A/B receipt and validation completion start at event
+creation after payload generation. A/B hold measures local output group
+assembly before send. Wall time runs from producer release through both
+readers' validation. Compare against one in the same randomized round.
