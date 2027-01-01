@@ -457,3 +457,6 @@ fn rejected_transport_delivery_preserves_publication() {
 
     assert_eq!(order_count(&server), 1);
 }
+
+#[path = "backpressure/sustained.rs"]
+mod sustained;

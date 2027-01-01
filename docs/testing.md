@@ -802,3 +802,26 @@ build.
 - [Protocol](protocol.md)
 - [Performance](performance.md)
 - [Roadmap](roadmap.md)
+
+## In-memory ingestion under downstream pressure
+
+Run the release backpressure test with MAXWELL_PRESSURE=stall/250000
+and the arguments --exact sustained::sweep --nocapture after Cargo's --.
+Use open or stall with 50000, 100000, 250000, 500000, 1000000, 2000000
+events/s or 0 for unpaced. Each case warms up on 8256 events then
+starts a fresh single-owner server for 524352 events. Synthetic decoded
+adds and deletes alternate in groups of 64. The logical server clock
+advances one nanosecond per event. Wall time only drives pacing and metrics.
+
+Both subscribers use RejectPublication. In stall mode the second reader
+retains 16 frames while another eight publications queue. Event 25
+must wait for publication. Drain the reader and retry publication once.
+Expect 21847 retries, 174784 blocked service calls and 524352 ordered
+increments per reader. The final 64 orders total 6190 units.
+
+Work measures a full driver iteration including generation, ingestion,
+service, retries and checks. Schedule measures iteration finish relative
+to the original due time, including accumulated lag. Both report nearest
+rank p50, p95, p99 and p99.9 in ns. Throughput includes the final drain.
+This measures the instrumented in-process path. It excludes sockets,
+decoding and persistence. Timing has no pass threshold.
