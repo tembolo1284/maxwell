@@ -222,6 +222,34 @@ quantity per price level. The exports do not encode queue position.
 This drill covers quiescent comparisons on loopback. Distributed ownership
 and the coordinated paper rehearsal remain open.
 
+### Active Planck recovery
+
+    python3 -I -B scripts/planck_load.py MAXWELL_SERVER PLANCKD PLANCK_CLIENT OUT
+
+Use the pinned binaries and a new output directory on Linux. Two synthetic
+clients rotate 64 resting orders across two symbols. Each of 2,048 rounds
+also executes a fresh order fully or partially. The driver allows at least
+7.5 ms per round. The reported rate includes durable writes, client round
+trips, Python and pacing. Server capacity needs a separate benchmark.
+
+A loopback relay drops two single-order adds. Both orders must survive
+in the final book. The relay checks packet sequence and venue identity.
+
+- At sequence 2,369 the relay withholds three retransmission requests.
+  Require an unsynchronized sample as later events arrive, a second TCP
+  snapshot after startup and a return to live service before the next gap.
+- At sequence 6,978 forward the request to Planck and compare each UDP
+  response byte for byte with the omitted datagram. Require synchronized
+  progress again before the last event.
+
+Require 9,282 original events and next sequence 9,283. A snapshot covers
+the first omission, so the UDP event count with one reply is 9,281.
+Check venue counters and both shutdown exports against expected orders
+and aggregate depth. OUT contains server and venue logs and both CSVs.
+Comparisons cover the drained books. Queue priority, publication of every
+update to downstream subscribers and distributed ownership remain outside
+this drill.
+
 ## 8. Sequencing Tests
 
 Representative input:

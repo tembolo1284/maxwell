@@ -524,12 +524,13 @@ Complete:
 - Change sessions and recover automatically across managed Planck restarts.
 - Persist the managed venue identity on disk with explicit create and resume.
 - Compare two live loopback books with Planck across subscriber and venue restarts.
+- Recover by TCP snapshot and UDP retransmission during paced order flow.
 
 Remaining
 
 - Retain unconsumed events under backpressure.
 - Introduce a shared instrument master.
-- Validate sustained ingestion and state comparison under load.
+- Measure saturation and downstream backpressure under sustained load.
 
 The contract is recorded in
 [Protocol Specification](protocol.md), section 24.
