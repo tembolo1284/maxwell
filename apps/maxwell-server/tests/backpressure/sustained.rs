@@ -46,8 +46,9 @@ impl Reader {
         r.is_blocked()
     }
 
-    fn read(&mut self) {
+    fn read(&mut self, mut pop: impl FnMut(u64)) {
         while let Some(frame) = self.q.pop_front() {
+            pop(self.seen + 1);
             assert_eq!(frame.transport_sequence, self.first + self.seen);
             self.seen += 1;
             let DownstreamMessage::Gateway(ServerMessage::Incremental(p)) = frame.message else {
@@ -58,10 +59,10 @@ impl Reader {
         }
     }
 
-    fn flush(&mut self, s: &mut Server, t: MonotonicTimestamp) {
-        self.read();
+    fn flush(&mut self, s: &mut Server, t: MonotonicTimestamp, mut pop: impl FnMut(u64)) {
+        self.read(&mut pop);
         assert!(!self.service(s, t));
-        self.read();
+        self.read(pop);
     }
 }
 
@@ -96,6 +97,14 @@ fn ranks(v: &mut [u64]) -> [u64; 4] {
 }
 
 fn exercise(n: u64, stall: bool, rate: u64, report: bool) {
+    drive::<false>(n, stall, rate, report);
+}
+
+fn drive<const TRACE: bool>(n: u64, stall: bool, rate: u64, report: bool) {
+    let mut trace = Trace::<TRACE> {
+        h: std::array::from_fn(|_| Histogram::new(TRACE)),
+        sent: [(0, 0, 0); 32],
+    };
     let mut cfg = ServerConfig::default();
     cfg.gateway.publisher.queue_capacity = 8;
     cfg.gateway.publisher.backpressure_policy = BackpressurePolicy::RejectPublication;
@@ -104,8 +113,8 @@ fn exercise(n: u64, stall: bool, rate: u64, report: bool) {
     s.start_empty(timestamp(0)).unwrap();
     let mut a = Reader::new(activate(&mut s, session(), 1));
     let mut b = Reader::new(activate(&mut s, SessionId::new(2), 4));
-    let mut work = Vec::with_capacity(n as usize);
-    let mut lag = Vec::with_capacity(n as usize);
+    let mut work = Vec::with_capacity(if TRACE { 0 } else { n as usize });
+    let mut lag = Vec::with_capacity(if TRACE { 0 } else { n as usize });
     let (mut retry, mut blocked) = (0_u64, 0_u64);
     let start = Instant::now();
     let ns = || u64::try_from(start.elapsed().as_nanos()).unwrap();
@@ -117,14 +126,20 @@ fn exercise(n: u64, stall: bool, rate: u64, report: bool) {
             begin = ns();
         }
         let t = timestamp(i + 10);
-        let outcome = s.ingest_event(event(i), t).unwrap();
+        let input = event(i);
+        let submit = if TRACE { ns() } else { 0 };
+        let outcome = s.ingest_event(input, t).unwrap();
+        if TRACE {
+            trace.h[0].add(ns() - submit);
+            trace.sent[i as usize % 32] = (i, submit, due);
+        }
         if outcome == RecoveryOutcome::PublicationPending {
             assert!(stall);
             assert_eq!(i, 25 + 24 * retry);
             assert_eq!(s.status().next_expected, SequenceNumber::new(i + 1));
             assert_eq!(s.status().publication_watermark, i - 1);
             assert!(!s.is_publishable());
-            b.flush(&mut s, t);
+            b.flush(&mut s, t, |k| trace.pop(k, 6, rate, ns));
             assert_eq!(b.seen, i - 1);
             assert_eq!(
                 s.retry_publication().unwrap(),
@@ -135,20 +150,28 @@ fn exercise(n: u64, stall: bool, rate: u64, report: bool) {
             assert_eq!(outcome, RecoveryOutcome::Published { sequence: i });
         }
         assert!(!a.service(&mut s, t));
-        a.read();
+        a.read(|k| trace.pop(k, 4, rate, ns));
         assert_eq!(a.seen, i);
         blocked += u64::from(b.service(&mut s, t));
         if !stall {
-            b.read();
+            b.read(|k| trace.pop(k, 6, rate, ns));
             assert_eq!(b.seen, i);
         }
         let end = ns();
+        if TRACE {
+            trace.h[1].add(end - begin);
+            if rate != 0 {
+                trace.h[2].add(begin - due);
+                trace.h[3].add(end - due);
+            }
+            continue;
+        }
         work.push(end - begin);
         if rate != 0 {
             lag.push(end - due);
         }
     }
-    b.flush(&mut s, timestamp(n + 11));
+    b.flush(&mut s, timestamp(n + 11), |k| trace.pop(k, 6, rate, ns));
     let elapsed = ns();
     assert_eq!((a.seen, b.seen), (n, n));
     assert!(s.is_publishable());
@@ -190,7 +213,19 @@ fn exercise(n: u64, stall: bool, rate: u64, report: bool) {
         }
     );
     check_book(&s, n);
-    if report {
+    if TRACE {
+        if report {
+            println!("\nTRIAL {rate} {stall} {n} {elapsed} {retry} {blocked}");
+        }
+        for (j, hist) in trace.h.iter().enumerate() {
+            let paced = matches!(j, 2 | 3 | 5 | 7);
+            let count = if paced && rate == 0 { 0 } else { n };
+            assert_eq!(hist.bins.iter().sum::<u64>(), count);
+            if report && count > 0 {
+                println!("HIST {j} {:?}", hist.ranks(n));
+            }
+        }
+    } else if report {
         let eps = n * 1_000_000_000 / elapsed;
         let peak = p.queue_high_watermark;
         let transport = b.peak;
@@ -236,4 +271,88 @@ fn sweep() {
     ));
     exercise(8256, mode == "stall", 0, false);
     exercise(524352, mode == "stall", rate, true);
+}
+
+// The pending event and at most 24 earlier events can coexist.
+struct Trace<const ACTIVE: bool> {
+    h: [Histogram; 8],
+    sent: [(u64, u64, u64); 32],
+}
+
+impl<const ACTIVE: bool> Trace<ACTIVE> {
+    fn pop(&mut self, k: u64, lane: usize, rate: u64, clock: impl FnOnce() -> u64) {
+        if ACTIVE {
+            let now = clock();
+            let (id, submit, due) = self.sent[k as usize % 32];
+            assert_eq!(id, k);
+            self.h[lane].add(now - submit);
+            if rate != 0 {
+                self.h[lane + 1].add(now - due);
+            }
+        }
+    }
+}
+
+// Exact through 2047 ns, then 1024 bins per power of two.
+struct Histogram {
+    bins: Vec<u64>,
+    max: u64,
+}
+
+impl Histogram {
+    fn new(active: bool) -> Self {
+        Self {
+            bins: vec![0; if active { 55 * 1024 } else { 0 }],
+            max: 0,
+        }
+    }
+
+    fn add(&mut self, ns: u64) {
+        let shift = ns.checked_ilog2().unwrap_or(0).saturating_sub(10) as usize;
+        self.bins[shift * 1024 + (ns >> shift) as usize] += 1;
+        self.max = self.max.max(ns);
+    }
+
+    fn ranks(&self, n: u64) -> [u64; 5] {
+        let mut result = [self.max; 5];
+        let mut total = 0_u64;
+        let mut next = 0;
+        for (i, c) in self.bins.iter().enumerate() {
+            total += *c;
+            let shift = (i / 1024).saturating_sub(1);
+            let upper = (((i - shift * 1024) as u64) << shift) | ((1_u64 << shift) - 1);
+            while next < 4 && total >= (n * [500, 950, 990, 999][next]).div_ceil(1000) {
+                result[next] = upper.min(self.max);
+                next += 1;
+            }
+        }
+        assert_eq!(next, 4);
+        result
+    }
+}
+
+#[test]
+fn buckets() {
+    let mut h = Histogram::new(true);
+    for v in [0, 1023, 2047, 2048, 4096, 8191, u64::MAX] {
+        h.add(v);
+    }
+    assert_eq!(h.ranks(7), [2049, u64::MAX, u64::MAX, u64::MAX, u64::MAX]);
+}
+
+#[test]
+fn long_trial() {
+    let Ok(case) = std::env::var("MAXWELL_TRIAL") else {
+        for n in [1, 16, 17, 24, 25, 32, 49, 129] {
+            drive::<true>(n, true, 2_000_000, false);
+            drive::<true>(n, false, 0, false);
+        }
+        return;
+    };
+    let (mode, value) = case.split_once('/').unwrap();
+    let stall = mode == "stall";
+    let rate = value.parse::<u64>().unwrap();
+    assert!(matches!(mode, "open" | "stall") && matches!(rate, 0 | 2_000_000));
+    drive::<true>(65_600, stall, rate, false);
+    drive::<true>(8_388_672, stall, rate, true);
 }

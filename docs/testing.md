@@ -825,3 +825,29 @@ to the original due time, including accumulated lag. Both report nearest
 rank p50, p95, p99 and p99.9 in ns. Throughput includes the final drain.
 This measures the instrumented in-process path. It excludes sockets,
 decoding and persistence. Timing has no pass threshold.
+
+### Longer in-memory trials on Linux
+
+Build the release backpressure test with
+`cargo test --offline --locked --release -p maxwell-server --test backpressure --no-run`.
+Pass its executable and a new output directory to
+`python3 -I -B scripts/pressure_trials.py BINARY OUT`. Five rounds alternate
+forward and reverse order over open and stalled readers, unpaced and at 2M/s.
+Each process warms up on 65,600 events and measures 8,388,672 on a fresh server.
+Expect 349,527 retries and 2,796,224 blocked calls per stalled trial.
+
+All times in JSON are ns unless labeled otherwise. Ingest covers the initial
+call only. Work includes both readers, instrumentation and any retry within
+one iteration. Start and finish measure delay from the original due time.
+A and B measure first submission through each reader's dequeue, including
+the final drain. A_due and B_due start at the original due time. Unpaced
+runs omit due times. Throughput includes the final drain.
+
+Eight fixed histograms use 3.44 MiB plus a 32-slot ring for timestamps.
+Nearest-rank estimates use upper bin edges capped at the exact maximum.
+Resolution is 1 ns through 2047 ns, then 1024 bins per doubling.
+Compare distributions within this instrumented test. Clock reads affect
+throughput. Linux wait4 statistics include startup and warmup. The CPU
+list is the inherited affinity mask. Guest context switches cannot explain
+all WSL host delays. No timing thresholds apply. There is no network,
+decoding, persistence or independent consumer thread in this measurement.
