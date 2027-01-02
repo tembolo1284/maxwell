@@ -935,3 +935,28 @@ the server call. A/B receipt and validation completion start at event
 creation after payload generation. A/B hold measures local output group
 assembly before send. Wall time runs from producer release through both
 readers' validation. Compare against one in the same randomized round.
+
+### Subscriber order and bounded polling
+
+    python3 scripts/pressure_dispatch.py BINARY NEW_REPORT.json
+
+Five shuffled rounds use a 4,160-event warmup and 131,136 measured events.
+All three channels hold 16 events in groups of 8 or 16. The owner serves A
+first, B first or alternates by group starting with A. Each reader makes
+0, 32 or 256 nonblocking attempts before falling back to a timed receive.
+The producer and owner retain blocking sends. Ratios compare with zero
+polls at the same order and width. Hits measure successful polling per
+reader group. Fallback can also return immediately.
+
+Rows give round, order, width, polls, events, wall ns, groups per lane,
+A-first groups, reader hits, thread counters in handoff order and six
+sets of p50/p95/p99/p99.9/max ns. Hold A/B ends just before group send.
+Done A/B runs from producer timestamp through reader validation. Send A/B
+times the final insertion and send per group. Estimated cores divide
+summed guest thread run time by wall time. Counter windows include setup
+synchronization and can differ slightly from the measured event window.
+
+The separate idle test uses a 2 ms input collection deadline and waits
+for both readers before sending another event. Partial input groups cause
+both outputs to flush. This tests progress under silence. It provides
+no hard delivery bound under scheduling delays or blocked sends.
