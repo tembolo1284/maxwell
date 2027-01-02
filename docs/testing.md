@@ -960,3 +960,28 @@ The separate idle test uses a 2 ms input collection deadline and waits
 for both readers before sending another event. Partial input groups cause
 both outputs to flush. This tests progress under silence. It provides
 no hard delivery bound under scheduling delays or blocked sends.
+
+### Blocking single-producer, single-consumer handoff
+
+Run `python3 -B scripts/pressure_ring.py BINARY NEW_REPORT.json` on Linux with
+the release backpressure test executable. The three data lanes use either
+`sync_channel` or a preallocated VecDeque ring with one mutex, two condition
+variables and non-cloneable endpoints. Both use the same adapter. This is
+a test-only blocking queue. A full queue waits for space, closing a reader
+returns the unsent value, and a closed producer allows queued groups to drain.
+Control messages and the quiet feed still use standard channels.
+
+Five rounds shuffle the four order/width combinations. Each block shuffles
+the standard control, input ring only, both reader rings only and all rings.
+Each process warms 4,160 events and measures 131,136 with zero reader polls.
+Each lane admits 16 queued events in two groups of eight or one of sixteen.
+The limit excludes groups currently being filled, sent or consumed.
+
+Each trial entry starts with round, transport and actual ring slots for
+input, A and B (zero means standard), followed by the DISPATCH row. Compare
+against the standard transport within the same block. The ratio is the
+median of paired speedups. A joint win requires higher throughput and a
+lower maximum of the two reader completion p99.9 values in that round.
+That maximum is computed before taking the median. CPU sums four guest
+thread run counters including readiness overhead. This unpaced test excludes
+sockets, persistence and offered-rate lag.

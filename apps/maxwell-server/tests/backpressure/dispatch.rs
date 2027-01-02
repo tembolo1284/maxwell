@@ -1,3 +1,4 @@
+use super::ring::SendGroup;
 use super::*;
 use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
 use std::time::Duration;
@@ -35,7 +36,7 @@ fn collect<const W: usize>(
     }
 }
 
-fn receive<T>(rx: &Receiver<T>, polls: usize, hits: &mut u64) -> T {
+fn receive<T>(rx: &ring::Rx<T>, polls: usize, hits: &mut u64) -> T {
     for _ in 0..polls {
         match rx.try_recv() {
             Ok(value) => {
@@ -50,6 +51,24 @@ fn receive<T>(rx: &Receiver<T>, polls: usize, hits: &mut u64) -> T {
 }
 
 fn trial<const W: usize>(order: &str, polls: usize, n: u64, quiet: bool, report: bool) {
+    routed::<W>(order, polls, n, quiet, report, "std");
+}
+
+fn routed<const W: usize>(
+    order: &str,
+    polls: usize,
+    n: u64,
+    quiet: bool,
+    report: bool,
+    mode: &str,
+) {
+    let (input, output) = match mode {
+        "std" => (false, false),
+        "input" => (true, false),
+        "readers" => (false, true),
+        "all" => (true, true),
+        _ => panic!("transport"),
+    };
     let (mut s, mut a, mut b) = setup();
     let (fa, fb) = (a.first, b.first);
     let (ready, wait) = sync_channel(3);
@@ -58,11 +77,17 @@ fn trial<const W: usize>(order: &str, polls: usize, n: u64, quiet: bool, report:
     let capacity = 16 / W;
     let expected = if quiet { 2 } else { n.div_ceil(W as u64) };
     std::thread::scope(|scope| {
-        let (tx, rx) = sync_channel::<Group<Input, W>>(capacity);
-        let (ta, xa) = sync_channel(capacity);
-        let (tb, xb) = sync_channel(capacity);
+        let (tx, rx) = ring::pair::<Group<Input, W>>(capacity, input);
+        let (ta, xa) = ring::pair(capacity, output);
+        let (tb, xb) = ring::pair(capacity, output);
+        if report {
+            println!(
+                "\nRING_SLOTS {:?}",
+                [tx.ring_slots(), ta.ring_slots(), tb.ring_slots()]
+            );
+        }
         let (go, signal) = sync_channel::<()>(1);
-        let read = move |role, rx: Receiver<Group<Delivery, W>>, first: u64| {
+        let read = move |role, rx: ring::Rx<Group<Delivery, W>>, first: u64| {
             let mut hold = Histogram::new(true);
             let mut done = Histogram::new(true);
             let (mut seen, mut hits) = (0_u64, 0_u64);
@@ -90,7 +115,7 @@ fn trial<const W: usize>(order: &str, polls: usize, n: u64, quiet: bool, report:
             let end = Instant::now();
             let stats = stop();
             assert_eq!(seen, n);
-            closed(rx);
+            rx.expect_closed(WAIT);
             (end, stats, hold, done, hits)
         };
         let left = scope.spawn(move || read(2, xa, fa));
@@ -158,7 +183,7 @@ fn trial<const W: usize>(order: &str, polls: usize, n: u64, quiet: bool, report:
                     RecoveryOutcome::Published { sequence: i }
                 );
                 let mut send = |r: &mut Reader,
-                                out: &SyncSender<Group<Delivery, W>>,
+                                out: &ring::Tx<Group<Delivery, W>>,
                                 buf: &mut [Option<Delivery>; W],
                                 h: &mut Histogram| {
                     assert!(!r.service(&mut s, t));
@@ -183,7 +208,7 @@ fn trial<const W: usize>(order: &str, polls: usize, n: u64, quiet: bool, report:
         drop((ta, tb));
         let owner = stop();
         let source = producer.join().unwrap();
-        closed(rx);
+        rx.expect_closed(WAIT);
         let (ea, sa, ha, da, pa) = left.join().unwrap();
         let (eb, sb, hb, db, pb) = right.join().unwrap();
         assert_eq!(i, n);
@@ -237,7 +262,7 @@ fn trial<const W: usize>(order: &str, polls: usize, n: u64, quiet: bool, report:
 
 #[test]
 fn poll_paths() {
-    let (tx, rx) = sync_channel(2);
+    let (tx, rx) = ring::pair(2, false);
     tx.send(1).unwrap();
     tx.send(2).unwrap();
     let mut hits = 0;
@@ -280,6 +305,32 @@ fn sweep() {
         match width {
             "8" => trial::<8>(order, polls, n, false, report),
             "16" => trial::<16>(order, polls, n, false, report),
+            _ => panic!("width"),
+        }
+    }
+}
+
+#[test]
+fn transports() {
+    let Ok(case) = std::env::var("MAXWELL_RING") else {
+        for mode in ["input", "readers", "all"] {
+            routed::<16>("ab", 0, 2, true, false, mode);
+            for n in [1, 15, 16, 17, 33, 129] {
+                routed::<8>("alt", 0, n, false, false, mode);
+                routed::<16>("ab", 0, n, false, false, mode);
+            }
+        }
+        return;
+    };
+    let parts: Vec<_> = case.split('/').collect();
+    let [mode, order, width] = parts[..] else {
+        panic!("case")
+    };
+    assert!(matches!(order, "ab" | "alt"));
+    for (n, report) in [(4160, false), (131_136, true)] {
+        match width {
+            "8" => routed::<8>(order, 0, n, false, report, mode),
+            "16" => routed::<16>(order, 0, n, false, report, mode),
             _ => panic!("width"),
         }
     }

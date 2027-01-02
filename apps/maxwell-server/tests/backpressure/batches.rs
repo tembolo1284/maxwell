@@ -12,7 +12,7 @@ struct Group<T, const W: usize> {
 type Delivery = (DownstreamFrame, Instant, Instant);
 
 fn put<T, const W: usize>(
-    tx: &SyncSender<Group<T, W>>,
+    tx: &impl ring::SendGroup<Group<T, W>>,
     slots: &mut [Option<T>; W],
     value: T,
     i: u64,
@@ -246,3 +246,6 @@ fn sweep() {
 
 #[path = "dispatch.rs"]
 mod dispatch;
+
+#[path = "ring.rs"]
+mod ring;
